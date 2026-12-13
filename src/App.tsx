@@ -552,7 +552,7 @@ export default function App() {
                 <input type="range" min={0} max={ELO_LEVELS.length - 1} value={eloIdx} onChange={(e) => setEloIdx(+e.target.value)} className="w-full" />
                 <div className="mt-1 flex justify-between text-[9.5px] text-zinc-500">{ELO_LEVELS.map((l) => <span key={String(l)}>{l === 'MAX' ? 'MAX' : +l >= 1000 ? `${+l / 1000}k`.replace('.', ',') : l}</span>)}</div>
                 <p className="mt-1.5 text-[11px] leading-4 text-zinc-500">
-                  {profile.method === 'human-model' ? '🧪 Symulacja ludzkiego poziomu (płytkie liczenie + losowanie). ' : profile.method === 'uci-limit' ? '⚙ Prawdziwe ograniczenie siły silnika (UCI_Elo). ' : '🚀 Pełna siła silnika. '}
+                  {profile.method === 'human-model' ? '🧪 Symulacja człowieka: patrzy 1 ruch do przodu i często coś przeocza. ' : profile.method === 'uci-limit' ? '⚙ Prawdziwe ograniczenie siły silnika (UCI_Elo). ' : '🚀 Pełna siła silnika. '}
                   Wpływa na tryb ELO i na bota.
                 </p>
               </div>

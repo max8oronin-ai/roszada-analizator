@@ -244,8 +244,8 @@ export async function chooseEloMove(engine: UciEngine, fen: string, level: EloLe
     const r = glance(feats, profile, early);
     idx = r.idx;
     roll = feats[idx].mates && r.g.mate ? 'mate' : 'glance';
-    if (!r.g.safety) missed.push('nie sprawdził, czy pole jest bezpieczne');
-    if (!r.g.threats && feats[idx].hangingNow) missed.push('nie zauważył ataku na swoją figurę');
+    if (!r.g.safety && feats[idx].unsafe > 0) missed.push('nie sprawdził, czy pole jest bezpieczne');
+    if (!r.g.threats && feats[idx].hangingAfter > 0) missed.push('nie zauważył ataku na swoją figurę');
     if (!r.g.mate && feats.some((m) => m.mates)) missed.push('nie zauważył mata w 1');
   }
   const bestCp = cpOf.size ? Math.max(...cpOf.values()) : null;
