@@ -32,11 +32,12 @@ klasyfikacja ruchów (spadek szans wygranej liczony z ocen Stockfisha przed i po
 (wbudowane ograniczenie siły Stockfisha `UCI_LimitStrength` + `UCI_Elo`) i MAX.
 
 **Symulacja poziomu gry:** 400–1200 ELO. Stockfish nie potrafi grać słabiej niż ok. 1320 ELO, dlatego te poziomy
-używają modelu początkującego. Stockfish płytko ocenia WSZYSTKIE legalne ruchy, a każdy ruch bota to jeden z trzech trybów:
-„myślę” (losowanie wg straty w centypionach), „ślepota” (nie sprawdza odpowiedzi przeciwnika – bierze, co się da zbić,
-i zostawia figury) albo „na chybił trafił”. Zamiast teorii debiutów – nawyki początkującego (e5/d5, skoczki, Hh5, Gc4).
-Zmierzona średnia strata na ruch: 400 ≈ 280 cp (ok. 40% ruchów traci ≥2 piony), 600 ≈ 220, 800 ≈ 120, 1200 ≈ 60,
-1400 (UCI_Elo) ≈ 15–45. Liczby ELO są przybliżeniem, nie skalibrowanym rankingiem.
+używają modelu człowieka, który patrzy tylko jeden ruch do przodu „na oko”. W każdym ruchu losuje, co sprawdził:
+czy zauważył możliwe bicie, czy pole docelowe jest bezpieczne, czy jego figura jest atakowana, czy jest mat w 1
+(im niższe ELO, tym rzadziej). Dalekich ataków i kombinacji nie widzi wcale. 400–600 w ogóle nie używa Stockfisha
+do wyboru ruchu; od 800 część ruchów (15–60%) to płytkie liczenie Stockfisha (głębokość 1–3). Debiut – nawyki zamiast teorii.
+Zmierzona średnia strata na ruch (pozycje z partii, ocena pełnym silnikiem): 400 ≈ 270 cp (45% ruchów traci ≥2 piony),
+600 ≈ 215, 800 ≈ 190, 1000 ≈ 75, 1200 ≈ 60. Liczby ELO są przybliżeniem, nie skalibrowanym rankingiem.
 
 **Heurystyki (reguły, nie silnik):** nazwy motywów taktycznych, cechy pozycyjne, plan strategiczny, słowne uzasadnienia
 i „pewność” analizy (z głębokości, stabilności najlepszego ruchu między głębokościami i przewagi nad 2. wariantem).

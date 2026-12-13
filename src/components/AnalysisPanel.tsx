@@ -168,8 +168,9 @@ function EloView({ fen, live, eloChoice, eloLevel, onReroll }: Props) {
           <div className="flex flex-wrap items-center gap-2">
             <span className="rounded-md bg-sky-500/20 px-2.5 py-1 text-lg font-bold text-sky-300">{choice.san}</span>
             {methodChip}
-            {choice.roll === 'blind' && <Chip color="#7a2a20">nie sprawdził odpowiedzi przeciwnika</Chip>}
-            {choice.roll === 'random' && <Chip color="#7a2a20">ruch na chybił trafił</Chip>}
+            {choice.roll === 'glance' && <Chip color="#5b3f8a">„na oko” – 1 ruch do przodu</Chip>}
+            {choice.roll === 'model' && <Chip color="#2f5d8a">płytkie liczenie</Chip>}
+            {choice.missed.map((m) => <Chip key={m} color="#7a2a20">{m}</Chip>)}
             {choice.roll === 'mate' && <Chip color="#45753c">widzi mata</Chip>}
           </div>
           <p className="text-xs leading-5 text-zinc-400">{choice.profile.description}</p>
@@ -195,7 +196,7 @@ function EloView({ fen, live, eloChoice, eloLevel, onReroll }: Props) {
                   <div key={c.uci} className="grid grid-cols-[56px_1fr_70px_44px] items-center gap-2 text-xs">
                     <span className={`font-bold ${c.uci === choice.uci ? 'text-sky-300' : 'text-zinc-300'}`}>{c.san}</span>
                     <div className="h-2 overflow-hidden rounded bg-white/5"><div className="h-full bg-sky-500/70" style={{ width: `${Math.max(2, c.prob * 100)}%` }} /></div>
-                    <span className="text-zinc-400">strata {Math.round(c.loss)}</span>
+                    <span className="text-zinc-400">{c.loss === null ? '' : `strata ${Math.round(c.loss)}`}</span>
                     <span className="text-right text-zinc-300">{(c.prob * 100).toFixed(0)}%</span>
                   </div>
                 ))}

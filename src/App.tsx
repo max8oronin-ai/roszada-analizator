@@ -617,7 +617,7 @@ export default function App() {
           <Card title="Co jest prawdziwą analizą, a co symulacją?">
             <ul className="flex flex-col gap-1.5 text-xs leading-5 text-zinc-400">
               <li><b className="text-lime-400">Silnik (prawdziwa analiza):</b> ocena w centypionach, najlepszy ruch, warianty MultiPV, głębokość, liczba pozycji, przewidywana kontynuacja, groźba przeciwnika, klasyfikacja ruchów (spadek szans wygranej liczony z ocen Stockfisha), poziomy 1400–2800 (UCI_Elo) i MAX.</li>
-              <li><b className="text-violet-300">Symulacja:</b> poziomy 400–1200 – Stockfish nie gra słabiej niż ~{engines.bot.eloMin} ELO, więc model początkującego często nie sprawdza odpowiedzi przeciwnika (wystawia figury), gra nawykami zamiast teorii debiutów i czasem gra na chybił trafił. Liczby ELO poniżej 1400 to przybliżenie, nie skalibrowany ranking.</li>
+              <li><b className="text-violet-300">Symulacja:</b> poziomy 400–1200 – Stockfish nie gra słabiej niż ~{engines.bot.eloMin} ELO, więc model człowieka patrzy tylko jeden ruch do przodu „na oko” – nie widzi dalekich ataków ani kombinacji, często nie sprawdza, czy pole jest bezpieczne, przeocza bicia i ataki na swoje figury, a debiut gra nawykami. Poziomy 400–600 w ogóle nie używają Stockfisha do wyboru ruchu. Liczby ELO poniżej 1400 to przybliżenie, nie skalibrowany ranking.</li>
               <li><b className="text-yellow-300">Heurystyki:</b> nazwy motywów taktycznych, cechy pozycyjne, plan strategiczny i słowne uzasadnienia są wyprowadzane regułami z ustawienia figur i wariantów silnika. „Pewność” to szacunek z głębokości, stabilności ruchu i przewagi nad 2. wariantem.</li>
             </ul>
           </Card>
