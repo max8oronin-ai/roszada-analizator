@@ -40,7 +40,7 @@ export function describeScore(s: Score | undefined | null): string {
   return `Wygrywająca przewaga: ${side}`;
 }
 
-export type MoveClass = 'brilliant' | 'great' | 'best' | 'excellent' | 'good' | 'inaccuracy' | 'mistake' | 'blunder';
+export type MoveClass = 'brilliant' | 'great' | 'best' | 'excellent' | 'good' | 'inaccuracy' | 'miss' | 'mistake' | 'blunder';
 
 export const CLASS_INFO: Record<MoveClass, { label: string; symbol: string; color: string; bg: string }> = {
   brilliant: { label: 'Genialny', symbol: '!!', color: '#26c2a3', bg: 'bg-teal-500' },
@@ -49,6 +49,7 @@ export const CLASS_INFO: Record<MoveClass, { label: string; symbol: string; colo
   excellent: { label: 'Doskonały', symbol: '✓', color: '#81b64c', bg: 'bg-lime-700' },
   good: { label: 'Dobry', symbol: '✓', color: '#95b776', bg: 'bg-green-800' },
   inaccuracy: { label: 'Niedokładność', symbol: '?!', color: '#f7c631', bg: 'bg-yellow-500' },
+  miss: { label: 'Przeoczenie (Miss)', symbol: '✗', color: '#ff7769', bg: 'bg-rose-500' },
   mistake: { label: 'Błąd', symbol: '?', color: '#ffa459', bg: 'bg-orange-500' },
   blunder: { label: 'Poważny błąd', symbol: '??', color: '#fa412d', bg: 'bg-red-600' },
 };
@@ -77,6 +78,8 @@ export function classifyMove(
   playedUci: string,
   mover: 'w' | 'b',
   isSacrifice: boolean,
+  /** Ocena przed poprzednim ruchem przeciwnika – do wykrywania "Miss" (niewykorzystany prezent). */
+  prevEval?: Score,
 ): MoveVerdict | null {
   const top: PvLine | undefined = before.lines[0];
   if (!top) return null;
@@ -105,8 +108,26 @@ export function classifyMove(
   else if (drop >= 10) cls = 'inaccuracy';
   else if (drop < 3) cls = 'excellent';
   else cls = 'good';
+
+  // Ocena po samych szansach wygranej "nasyca się": przy +8 podstawienie wieży to tylko kilka punktów %.
+  // Dla graczy na niskim poziomie wyraźna strata materiału zawsze jest błędem.
+  const decided = Math.abs(scoreToCp(evalBefore)) >= GAME_OVER_CP || evalBefore.type === 'mate';
+  if (!isBest && !decided) {
+    if (cpLoss >= 450 && rank(cls) > rank('mistake')) cls = 'mistake';
+    else if (cpLoss >= 220 && rank(cls) > rank('inaccuracy')) cls = 'inaccuracy';
+  }
+
+  // Miss: przeciwnik coś podstawił, a ruch tego nie wykorzystał (ale też niczego nie oddał względem stanu sprzed prezentu).
+  if (!isBest && prevEval && ['inaccuracy', 'mistake', 'blunder'].includes(cls)) {
+    const gift = moverCp(evalBefore, mover) - moverCp(prevEval, mover);
+    const kept = moverCp(after, mover) - moverCp(prevEval, mover);
+    if (gift >= 150 && kept >= -90) cls = 'miss';
+  }
   return { cls, winDrop: drop, cpLoss, bestUci, evalBefore, evalAfter: after };
 }
+
+const ORDER: MoveClass[] = ['blunder', 'mistake', 'miss', 'inaccuracy', 'good', 'excellent', 'best', 'great', 'brilliant'];
+const rank = (c: MoveClass) => ORDER.indexOf(c);
 
 const matesFor = (s: Score, side: 'w' | 'b') =>
   (s.type === 'mate' && s.value !== 0 && (s.value > 0) === (side === 'w')) ||

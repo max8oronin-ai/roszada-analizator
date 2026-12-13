@@ -367,7 +367,7 @@ function BlunderView({ moves, cursor, verdicts, cache, reviewProgress, onJump, f
   const afterInfo = last ? cache[last.fenAfter] ?? null : null;
   const reasons = useMemo(() => {
     if (!last || !v || !before) return [];
-    if (['inaccuracy', 'mistake', 'blunder'].includes(v.cls)) return explainMistake(last.fenBefore, last.uci, before, afterInfo, v.evalAfter);
+    if (['inaccuracy', 'miss', 'mistake', 'blunder'].includes(v.cls)) return explainMistake(last.fenBefore, last.uci, before, afterInfo, v.evalAfter);
     return explainMove(last.fenBefore, last.uci, before).slice(0, 3);
   }, [last?.uci, last?.fenBefore, v?.cls, before?.depth, afterInfo?.depth]);
 
@@ -381,7 +381,7 @@ function BlunderView({ moves, cursor, verdicts, cache, reviewProgress, onJump, f
     });
     return s;
   }, [verdicts, moves]);
-  const errors = verdicts.map((vv, i) => ({ vv, i })).filter(({ vv }) => vv && ['inaccuracy', 'mistake', 'blunder'].includes(vv.cls));
+  const errors = verdicts.map((vv, i) => ({ vv, i })).filter(({ vv }) => vv && ['inaccuracy', 'miss', 'mistake', 'blunder'].includes(vv.cls));
 
   return (
     <>
@@ -410,7 +410,7 @@ function BlunderView({ moves, cursor, verdicts, cache, reviewProgress, onJump, f
                 <div className="font-semibold text-zinc-200">{SIDE(c)}</div>
                 <div className="text-2xl font-bold text-white">{acc === null ? '—' : acc.toFixed(1) + '%'}</div>
                 <div className="text-[11px] text-zinc-500 mb-1">dokładność</div>
-                {(['blunder', 'mistake', 'inaccuracy', 'best'] as const).map((k) => (
+                {(['blunder', 'mistake', 'miss', 'inaccuracy', 'best'] as const).map((k) => (
                   <div key={k} className="flex justify-between text-xs"><span style={{ color: CLASS_INFO[k].color }}>{CLASS_INFO[k].label}</span><span>{summary[c].counts[k] ?? 0}</span></div>
                 ))}
               </div>

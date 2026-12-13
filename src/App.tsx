@@ -10,6 +10,7 @@ import { AnalysisPanel, MODES, type HistMove, type Mode } from './components/Ana
 import { Btn, Card, EvalBar, ScoreBadge } from './components/ui';
 
 const REVIEW_DEPTH = 12;
+const uciToMoveObj = (u: string) => ({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] });
 const PIECES = ['wK', 'wQ', 'wR', 'wB', 'wN', 'wP', 'bK', 'bQ', 'bR', 'bB', 'bN', 'bP'];
 const GLYPH: Record<string, string> = { K: '♚', Q: '♛', R: '♜', B: '♝', N: '♞', P: '♟' };
 
@@ -203,12 +204,16 @@ export default function App() {
     done: reviewFens.filter((f) => terminalInfo(f) || (cache[f] && cache[f].depth >= REVIEW_DEPTH)).length,
   }), [reviewFens, cache]);
 
-  const verdicts: (MoveVerdict | null)[] = useMemo(() => moves.map((m) => {
+  const verdicts: (MoveVerdict | null)[] = useMemo(() => moves.map((m, i) => {
     const before = cache[m.fenBefore];
     const after = terminalInfo(m.fenAfter)?.info.lines[0].score ?? cache[m.fenAfter]?.lines[0]?.score;
     if (!before || !after || !before.lines[0]?.pv.length) return null;
     const sac = moveMotifs(m.fenBefore, m.uci).some((x) => x.kind === 'sacrifice');
-    return classifyMove(before, after, m.uci, m.color, sac);
+    // "Miss" tylko gdy najlepszy ruch coś zdobywał (bicie, szach, promocja) – inaczej to zwykły błąd.
+    let grabs = false;
+    try { const b = new Chess(m.fenBefore).move(uciToMoveObj(before.lines[0].pv[0])); grabs = !!b.captured || !!b.promotion || b.san.includes('+') || b.san.includes('#'); } catch { /* */ }
+    const prev = i > 0 && grabs ? cache[moves[i - 1].fenBefore]?.lines[0]?.score : undefined;
+    return classifyMove(before, after, m.uci, m.color, sac, prev);
   }), [moves, cache]);
 
   // ── Ruchy ─────────────────────────────────────────────────────────────────────
@@ -366,7 +371,7 @@ export default function App() {
       const t = threat.lines[0].pv[0];
       out.push({ startSquare: t.slice(0, 2), endSquare: t.slice(2, 4), color: 'rgba(240, 140, 30, 0.6)' });
     }
-    if (lastMove && lastVerdict && ['inaccuracy', 'mistake', 'blunder'].includes(lastVerdict.cls) && (mode === 'blunder' || lastVerdict.cls !== 'inaccuracy')) {
+    if (lastMove && lastVerdict && ['inaccuracy', 'miss', 'mistake', 'blunder'].includes(lastVerdict.cls) && (mode === 'blunder' || lastVerdict.cls !== 'inaccuracy')) {
       out.push({ startSquare: lastMove.from, endSquare: lastMove.to, color: 'rgba(230, 40, 30, 0.85)' });
       if (mode === 'blunder' && lastVerdict.bestUci) out.push({ startSquare: lastVerdict.bestUci.slice(0, 2), endSquare: lastVerdict.bestUci.slice(2, 4), color: 'rgba(21, 160, 60, 0.9)' });
     }
@@ -378,7 +383,7 @@ export default function App() {
     const s: Record<string, CSSProperties> = {};
     if (edit) return s;
     if (lastMove) {
-      const bad = lastVerdict && ['mistake', 'blunder'].includes(lastVerdict.cls);
+      const bad = lastVerdict && ['miss', 'mistake', 'blunder'].includes(lastVerdict.cls);
       const col = bad ? 'rgba(235, 60, 40, 0.45)' : 'rgba(255, 220, 60, 0.38)';
       s[lastMove.from] = { backgroundColor: col };
       s[lastMove.to] = { backgroundColor: col };
@@ -656,7 +661,7 @@ function MoveList({ moves, verdicts, cursor, onJump, startFen }: { moves: HistMo
         className={`flex items-center justify-between gap-1 rounded px-2 py-0.5 text-left font-semibold transition ${cursor === i + 1 ? 'bg-[#81b64c]/30 text-white' : 'text-zinc-300 hover:bg-white/5'}`}>
         <span>{moves[i].san}{moves[i].by === 'bot' && <span className="ml-1 text-[10px] text-sky-400">bot</span>}</span>
         <span className="flex items-center gap-1">
-          {info && ['brilliant', 'great', 'inaccuracy', 'mistake', 'blunder', 'best'].includes(v!.cls) && <span className="text-xs font-bold" style={{ color: info.color }}>{info.symbol}</span>}
+          {info && ['brilliant', 'great', 'inaccuracy', 'miss', 'mistake', 'blunder', 'best'].includes(v!.cls) && <span className="text-xs font-bold" style={{ color: info.color }}>{info.symbol}</span>}
           {v && <span className="font-mono text-[10px] text-zinc-500">{formatScore(v.evalAfter)}</span>}
         </span>
       </button>
