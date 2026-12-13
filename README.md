@@ -32,9 +32,11 @@ klasyfikacja ruchów (spadek szans wygranej liczony z ocen Stockfisha przed i po
 (wbudowane ograniczenie siły Stockfisha `UCI_LimitStrength` + `UCI_Elo`) i MAX.
 
 **Symulacja poziomu gry:** 400–1200 ELO. Stockfish nie potrafi grać słabiej niż ok. 1320 ELO, dlatego te poziomy
-używają modelu ludzkiego: Stockfish liczy tylko 1–6 półruchów w głąb z wieloma kandydatami, a ruch jest losowany wg
-rozkładu softmax po stracie w centypionach (im niższe ELO, tym „cieplejszy” rozkład), z premią za ruchy oczywiste
-(bicia, szachy, rozwój, roszada), karą za ofiary i odwroty oraz z szansą na przeoczenie. Te liczby ELO są przybliżeniem, nie skalibrowanym rankingiem.
+używają modelu początkującego. Stockfish płytko ocenia WSZYSTKIE legalne ruchy, a każdy ruch bota to jeden z trzech trybów:
+„myślę” (losowanie wg straty w centypionach), „ślepota” (nie sprawdza odpowiedzi przeciwnika – bierze, co się da zbić,
+i zostawia figury) albo „na chybił trafił”. Zamiast teorii debiutów – nawyki początkującego (e5/d5, skoczki, Hh5, Gc4).
+Zmierzona średnia strata na ruch: 400 ≈ 280 cp (ok. 40% ruchów traci ≥2 piony), 600 ≈ 220, 800 ≈ 120, 1200 ≈ 60,
+1400 (UCI_Elo) ≈ 15–45. Liczby ELO są przybliżeniem, nie skalibrowanym rankingiem.
 
 **Heurystyki (reguły, nie silnik):** nazwy motywów taktycznych, cechy pozycyjne, plan strategiczny, słowne uzasadnienia
 i „pewność” analizy (z głębokości, stabilności najlepszego ruchu między głębokościami i przewagi nad 2. wariantem).

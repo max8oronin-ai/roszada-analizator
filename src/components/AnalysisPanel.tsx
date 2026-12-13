@@ -168,7 +168,8 @@ function EloView({ fen, live, eloChoice, eloLevel, onReroll }: Props) {
           <div className="flex flex-wrap items-center gap-2">
             <span className="rounded-md bg-sky-500/20 px-2.5 py-1 text-lg font-bold text-sky-300">{choice.san}</span>
             {methodChip}
-            {choice.roll === 'blunder' && <Chip color="#7a2a20">przeoczenie (losowe)</Chip>}
+            {choice.roll === 'blind' && <Chip color="#7a2a20">nie sprawdził odpowiedzi przeciwnika</Chip>}
+            {choice.roll === 'random' && <Chip color="#7a2a20">ruch na chybił trafił</Chip>}
             {choice.roll === 'mate' && <Chip color="#45753c">widzi mata</Chip>}
           </div>
           <p className="text-xs leading-5 text-zinc-400">{choice.profile.description}</p>
@@ -188,7 +189,7 @@ function EloView({ fen, live, eloChoice, eloLevel, onReroll }: Props) {
           </ul>
           {choice.candidates.length > 0 && (
             <div>
-              <div className="mb-1 text-xs font-semibold uppercase text-zinc-500">Rozkład wyboru modelu (głębokość {choice.profile.depth})</div>
+              <div className="mb-1 text-xs font-semibold uppercase text-zinc-500">Szansa wyboru ruchu (wszystkie tryby razem)</div>
               <div className="flex flex-col gap-1">
                 {choice.candidates.slice(0, 8).map((c) => (
                   <div key={c.uci} className="grid grid-cols-[56px_1fr_70px_44px] items-center gap-2 text-xs">

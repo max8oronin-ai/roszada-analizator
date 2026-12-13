@@ -1,12 +1,13 @@
 // System poziomów ELO.
-//  • 400–1200: Stockfish nie schodzi poniżej ~1320 ELO, więc stosujemy własny "model ludzki":
-//    płytkie wyszukiwanie Stockfisha (głębokość 1–6) z wieloma wariantami (MultiPV), a potem losowanie
-//    ruchu wg rozkładu softmax po stracie w centypionach + premia za "proste" ruchy + szansa na przeoczenie.
+//  • 400–1200: Stockfish nie schodzi poniżej ~1320 ELO, więc stosujemy własny model początkującego.
+//    Każdy ruch to jeden z trzech trybów: "myślę" (płytka ocena Stockfisha wszystkich ruchów + losowanie),
+//    "ślepota" (nie sprawdza odpowiedzi przeciwnika – chciwe bicia i nawyki, więc wystawia figury)
+//    albo "na chybił trafił". Brak wiedzy debiutowej – zamiast niej nawyki początkującego.
 //  • 1400–2800: natywne ograniczenie siły Stockfisha (UCI_LimitStrength + UCI_Elo).
 //  • MAX: pełna siła, bez ograniczeń.
 import { Chess } from 'chess.js';
 import type { SearchInfo, UciEngine } from '../engine/uci';
-import { attackers, gridFromFen, sideToMove, sqIdx, uciToSan, VALUE } from './board';
+import { sideToMove, uciToSan, VALUE } from './board';
 import { moverCp } from './score';
 
 export type EloLevel = number | 'MAX';
@@ -15,51 +16,58 @@ export const ELO_LEVELS: EloLevel[] = [400, 600, 800, 1000, 1200, 1400, 1600, 18
 export interface EloProfile {
   level: EloLevel;
   method: 'human-model' | 'uci-limit' | 'full';
-  depth: number;
-  multipv: number;
-  temperature: number; // cp – im wyżej, tym bardziej losowe ruchy
-  blunderChance: number;
-  simplicity: number; // waga premii za proste/oczywiste ruchy
+  depth: number; // jak głęboko liczy Stockfish dla trybu "myślę"
+  temperature: number; // cp – rozrzut wyboru w trybie "myślę"
+  blindChance: number; // szansa, że w tym ruchu gracz nie patrzy na odpowiedź przeciwnika (tylko chciwe bicia + nawyki)
+  randomChance: number; // szansa na ruch "na chybił trafił" (ważony nawykami początkującego)
+  habits: number; // siła nawyków debiutowych początkującego (Hh5, Gc4, piony brzegowe…)
   seesMateIn1: boolean;
   movetime?: number;
   description: string;
 }
 
+type HumanParams = Omit<EloProfile, 'level' | 'method' | 'description'>;
+const HUMAN: Record<number, HumanParams> = {
+  400: { depth: 1, temperature: 220, blindChance: 0.68, randomChance: 0.2, habits: 1.4, seesMateIn1: false },
+  600: { depth: 1, temperature: 130, blindChance: 0.4, randomChance: 0.08, habits: 1.1, seesMateIn1: false },
+  800: { depth: 2, temperature: 95, blindChance: 0.3, randomChance: 0.06, habits: 0.8, seesMateIn1: true },
+  1000: { depth: 3, temperature: 85, blindChance: 0.23, randomChance: 0.045, habits: 0.5, seesMateIn1: true },
+  1200: { depth: 4, temperature: 55, blindChance: 0.12, randomChance: 0.015, habits: 0.3, seesMateIn1: true },
+  // poniżej: tylko gdy silnik nie obsługuje UCI_Elo
+  1400: { depth: 6, temperature: 40, blindChance: 0.07, randomChance: 0.01, habits: 0.15, seesMateIn1: true },
+  1600: { depth: 7, temperature: 30, blindChance: 0.045, randomChance: 0, habits: 0.1, seesMateIn1: true },
+  1800: { depth: 8, temperature: 22, blindChance: 0.03, randomChance: 0, habits: 0, seesMateIn1: true },
+  2000: { depth: 10, temperature: 15, blindChance: 0.015, randomChance: 0, habits: 0, seesMateIn1: true },
+  2200: { depth: 12, temperature: 10, blindChance: 0.005, randomChance: 0, habits: 0, seesMateIn1: true },
+  2500: { depth: 14, temperature: 5, blindChance: 0, randomChance: 0, habits: 0, seesMateIn1: true },
+  2800: { depth: 16, temperature: 2, blindChance: 0, randomChance: 0, habits: 0, seesMateIn1: true },
+};
+
 export function eloProfile(level: EloLevel, engineEloMin = 1320, hasLimit = true): EloProfile {
+  const zero = { depth: 0, temperature: 0, blindChance: 0, randomChance: 0, habits: 0, seesMateIn1: true };
   if (level === 'MAX') {
-    return { level, method: 'full', depth: 0, multipv: 1, temperature: 0, blunderChance: 0, simplicity: 0, seesMateIn1: true, description: 'Pełna siła Stockfisha – zawsze najlepszy ruch na zadanej głębokości.' };
+    return { level, method: 'full', ...zero, description: 'Pełna siła Stockfisha – zawsze najlepszy ruch na zadanej głębokości.' };
   }
-  const human: Record<number, Omit<EloProfile, 'level' | 'method' | 'description'>> = {
-    400: { depth: 1, multipv: 20, temperature: 380, blunderChance: 0.38, simplicity: 1.3, seesMateIn1: false },
-    600: { depth: 1, multipv: 10, temperature: 210, blunderChance: 0.24, simplicity: 1.1, seesMateIn1: false },
-    800: { depth: 2, multipv: 10, temperature: 165, blunderChance: 0.19, simplicity: 0.9, seesMateIn1: true },
-    1000: { depth: 3, multipv: 9, temperature: 135, blunderChance: 0.15, simplicity: 0.7, seesMateIn1: true },
-    1200: { depth: 4, multipv: 8, temperature: 100, blunderChance: 0.11, simplicity: 0.45, seesMateIn1: true },
-    // używane tylko, gdy silnik nie obsługuje UCI_Elo
-    1400: { depth: 7, multipv: 5, temperature: 35, blunderChance: 0.035, simplicity: 0.3, seesMateIn1: true },
-    1600: { depth: 8, multipv: 5, temperature: 26, blunderChance: 0.025, simplicity: 0.2, seesMateIn1: true },
-    1800: { depth: 9, multipv: 4, temperature: 19, blunderChance: 0.015, simplicity: 0.15, seesMateIn1: true },
-    2000: { depth: 10, multipv: 4, temperature: 13, blunderChance: 0.01, simplicity: 0.1, seesMateIn1: true },
-    2200: { depth: 12, multipv: 3, temperature: 9, blunderChance: 0.005, simplicity: 0.05, seesMateIn1: true },
-    2500: { depth: 14, multipv: 3, temperature: 5, blunderChance: 0.002, simplicity: 0, seesMateIn1: true },
-    2800: { depth: 16, multipv: 2, temperature: 2, blunderChance: 0, simplicity: 0, seesMateIn1: true },
-  };
   if (level >= engineEloMin && hasLimit) {
     const movetime = Math.round(250 + ((level - 1400) / 1400) * 900);
     return {
-      level, method: 'uci-limit', depth: 0, multipv: 1, temperature: 0, blunderChance: 0, simplicity: 0, seesMateIn1: true, movetime,
+      level, method: 'uci-limit', ...zero, movetime,
       description: `Natywne ograniczenie siły Stockfisha: UCI_LimitStrength=true, UCI_Elo=${level}, czas ${movetime} ms na ruch.`,
     };
   }
-  const p = human[level];
+  const p = HUMAN[level];
+  const pct = (x: number) => Math.round(x * 100);
   return {
     level, method: 'human-model', ...p,
-    description: `Model ludzki: Stockfish liczy tylko ${p.depth} półruch(y) w głąb, ${p.multipv} kandydatów, losowanie wg straty (T=${p.temperature} cp), ${Math.round(p.blunderChance * 100)}% szans na przeoczenie, preferencja prostych ruchów.`,
+    description: `Model początkującego: w ${pct(p.blindChance)}% ruchów nie sprawdza odpowiedzi przeciwnika (bierze, co się da zbić, i potrafi zostawić figurę), w ${pct(p.randomChance)}% gra na chybił trafił, a w pozostałych liczy tylko ${p.depth} półruch(y) w głąb (rozrzut T=${p.temperature} cp). Nie zna teorii debiutów – gra nawykami.`,
   };
 }
 
-/** Jak "oczywisty" jest ruch dla słabszego gracza (dodatni = łatwy do znalezienia). */
-export function simplicityScore(fen: string, uci: string): number {
+/**
+ * Nawyki początkującego (dodatnie = chętnie grane). Bez wiedzy debiutowej:
+ * piony centralne, skoczki, wczesny hetman (Hh5/Hf3), goniec na c4/c5, ruchy pionami brzegowymi.
+ */
+export function habitScore(fen: string, uci: string): number {
   const c = new Chess(fen);
   let m;
   try {
@@ -67,30 +75,42 @@ export function simplicityScore(fen: string, uci: string): number {
   } catch {
     return 0;
   }
-  const g = gridFromFen(c.fen());
-  const to = sqIdx(m.to);
   const moveNo = +(fen.split(' ')[5] ?? 1);
+  const early = moveNo <= 10;
   let s = 0;
-  if (m.captured) {
-    s += 1;
-    if (VALUE[m.captured] >= VALUE[m.piece]) s += 0.6;
+  if (c.inCheck()) s += 0.7; // szachy kuszą
+  if (m.captured) s += 0.4;
+  if (early) {
+    if (m.piece === 'p' && ['d', 'e'].includes(m.from[0])) s += 1.3;
+    if (m.piece === 'p' && ['a', 'h'].includes(m.from[0])) s += 0.05;
+    if (m.piece === 'p' && ['b', 'c', 'g'].includes(m.from[0])) s -= 0.2; // np. Sycylijska c5 – teoria, której 400 nie zna
+    if (m.piece === 'p' && m.from[0] === 'f') s -= 0.3;
+    if (m.piece === 'n' && ['c3', 'f3', 'c6', 'f6'].includes(m.to)) s += 0.8;
+    if (m.piece === 'n' && ['a3', 'h3', 'a6', 'h6'].includes(m.to)) s -= 0.3;
+    if (m.piece === 'q' && ['h5', 'f3', 'h4', 'f6', 'g5', 'g4'].includes(m.to)) s += 0.6;
+    if (m.piece === 'b' && ['c4', 'c5', 'b5', 'b4'].includes(m.to)) s += 0.6;
   }
-  if (c.inCheck()) s += 0.6;
-  if (m.isKingsideCastle() || m.isQueensideCastle()) s += 0.9;
-  const backRank = m.color === 'w' ? '1' : '8';
-  if ((m.piece === 'n' || m.piece === 'b') && m.from[1] === backRank && moveNo <= 15) s += 0.6;
-  if (m.piece === 'p' && ['d', 'e'].includes(m.from[0]) && moveNo <= 8) s += 0.5;
-  if (m.piece === 'q' && moveNo <= 8) s += 0.2; // początkujący lubią wcześnie wyprowadzać hetmana
-  const forward = m.color === 'w' ? +m.to[1] - +m.from[1] : +m.from[1] - +m.to[1];
-  if (forward < 0 && !m.captured) s -= 0.5; // odwroty są trudne do zobaczenia
-  if (m.piece === 'k' && !m.isKingsideCastle() && !m.isQueensideCastle()) s -= 0.6;
-  // ofiary materiału są dla słabszych graczy "niewidoczne"
-  const att = attackers(g, to, m.color === 'w' ? 'b' : 'w');
-  if (att.length && m.piece !== 'p') {
-    const minAtt = Math.min(...att.map((a) => VALUE[g[a]!.type]));
-    const def = attackers(g, to, m.color).length;
-    if ((minAtt < VALUE[m.piece] || !def) && VALUE[m.piece] - (m.captured ? VALUE[m.captured] : 0) >= 2) s -= 1;
+  if (m.isKingsideCastle() || m.isQueensideCastle()) s += 0.3;
+  if (m.piece === 'k' && !m.isKingsideCastle() && !m.isQueensideCastle()) s -= 0.4;
+  return s;
+}
+
+/**
+ * Ocena "na oko" bez patrzenia na odpowiedź przeciwnika (cp, perspektywa wykonującego ruch):
+ * zbita figura liczy się w całości, nawet jeśli zaraz przepadnie własna.
+ */
+function naiveScore(fen: string, uci: string, seesMate: boolean): number {
+  const c = new Chess(fen);
+  let m;
+  try {
+    m = c.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] || undefined });
+  } catch {
+    return -9999;
   }
+  let s = 0;
+  if (m.captured) s += VALUE[m.captured] * 100;
+  if (m.promotion) s += (VALUE[m.promotion] - 1) * 100;
+  if (seesMate && c.isCheckmate()) s += 5000;
   return s;
 }
 
@@ -103,8 +123,24 @@ export interface EloChoice {
   san: string;
   profile: EloProfile;
   candidates: EloCandidate[];
-  roll: 'model' | 'blunder' | 'mate' | 'engine';
+  roll: 'model' | 'blind' | 'random' | 'mate' | 'engine';
   search: SearchInfo;
+}
+
+function softmax(u: number[]) {
+  const max = Math.max(...u);
+  const e = u.map((x) => Math.exp(x - max));
+  const sum = e.reduce((a, b) => a + b, 0);
+  return e.map((x) => x / sum);
+}
+
+function sample(p: number[]) {
+  let r = Math.random();
+  for (let i = 0; i < p.length; i++) {
+    r -= p[i];
+    if (r <= 0) return i;
+  }
+  return p.length - 1;
 }
 
 export async function chooseEloMove(engine: UciEngine, fen: string, level: EloLevel, fullDepth: number, signal?: AbortSignal): Promise<EloChoice | null> {
@@ -122,43 +158,46 @@ export async function chooseEloMove(engine: UciEngine, fen: string, level: EloLe
     return { fen, level, uci: search.bestmove, san: uciToSan(fen, search.bestmove), profile, candidates: [], roll: 'engine', search };
   }
 
-  const search = await engine.search({ fen, depth: profile.depth, multipv: profile.multipv, signal });
+  // Ocena WSZYSTKICH legalnych ruchów (MultiPV = liczba ruchów), żeby słaby gracz mógł zagrać naprawdę zły ruch.
+  const legal = new Chess(fen).moves({ verbose: true }).map((m) => m.from + m.to + (m.promotion ?? ''));
+  if (!legal.length) return null;
+  const search = await engine.search({ fen, depth: profile.depth, multipv: Math.min(legal.length, 80), signal });
   if (search.aborted || !search.lines.length) return null;
-  const lines = search.lines.filter((l) => l.pv.length);
-  const cps = lines.map((l) => moverCp(l.score, mover));
-  const best = Math.max(...cps);
-  const raw = lines.map((l, i) => {
-    const loss = best - cps[i];
-    const simple = simplicityScore(fen, l.pv[0]);
-    return { uci: l.pv[0], san: uciToSan(fen, l.pv[0]), cp: cps[i], loss, simple, u: -loss / profile.temperature + profile.simplicity * simple };
-  });
-  const maxU = Math.max(...raw.map((r) => r.u));
-  const exps = raw.map((r) => Math.exp(r.u - maxU));
-  const sum = exps.reduce((a, b) => a + b, 0);
-  const candidates: EloCandidate[] = raw.map((r, i) => ({
-    uci: r.uci, san: r.san, cp: r.cp, loss: r.loss, simple: r.simple,
-    prob: (1 - profile.blunderChance) * (exps[i] / sum) + profile.blunderChance / raw.length,
-  }));
+  const cpOf = new Map(search.lines.filter((l) => l.pv.length).map((l) => [l.pv[0], moverCp(l.score, mover)]));
+  const worst = Math.min(...cpOf.values());
+  const moves = legal.map((uci) => ({ uci, cp: cpOf.get(uci) ?? worst - 50, habit: habitScore(fen, uci), naive: naiveScore(fen, uci, profile.seesMateIn1) }));
+  const best = Math.max(...moves.map((m) => m.cp));
 
-  // mat w 1 – od 800 ELO zawsze zauważany
-  const mate1 = lines.find((l) => l.score.type === 'mate' && Math.abs(l.score.value) === 1 && (l.score.value > 0) === (mover === 'w'));
-  let pick: EloCandidate;
-  let roll: EloChoice['roll'] = 'model';
+  // trzy "tryby myślenia" gracza i ich rozkłady
+  // W debiucie wszyscy słabsi gracze grają "normalnie wyglądające" ruchy (e5, d5, Sc6…) – bez teorii, ale bez a5/h5 co drugą partię.
+  const early = +(fen.split(' ')[5] ?? 1) <= 8;
+  const hw = (later: number) => (early ? 2 : later);
+  const T = early ? Math.min(profile.temperature, 70) : profile.temperature;
+  const pThink = softmax(moves.map((m) => -(best - m.cp) / T + hw(0.35 * profile.habits) * m.habit));
+  const pBlind = softmax(moves.map((m) => m.naive / 90 + hw(profile.habits) * m.habit));
+  const pRandom = softmax(moves.map((m) => hw(0.5 * profile.habits) * m.habit));
+  const wThink = 1 - profile.blindChance - profile.randomChance;
+  const mix = moves.map((_, i) => wThink * pThink[i] + profile.blindChance * pBlind[i] + profile.randomChance * pRandom[i]);
+
+  let idx: number;
+  let roll: EloChoice['roll'];
+  const mate1 = search.lines.find((l) => l.score.type === 'mate' && Math.abs(l.score.value) === 1 && (l.score.value > 0) === (mover === 'w'));
+  const r = Math.random();
   if (mate1 && profile.seesMateIn1) {
-    pick = candidates.find((c) => c.uci === mate1.pv[0])!;
+    idx = moves.findIndex((m) => m.uci === mate1.pv[0]);
     roll = 'mate';
-  } else if (Math.random() < profile.blunderChance) {
-    pick = candidates[Math.floor(Math.random() * candidates.length)];
-    roll = 'blunder';
+  } else if (r < profile.randomChance) {
+    idx = sample(pRandom);
+    roll = 'random';
+  } else if (r < profile.randomChance + profile.blindChance) {
+    idx = sample(pBlind);
+    roll = 'blind';
   } else {
-    let r = Math.random() * sum;
-    let idx = 0;
-    for (; idx < exps.length - 1; idx++) {
-      r -= exps[idx];
-      if (r <= 0) break;
-    }
-    pick = candidates[idx];
+    idx = sample(pThink);
+    roll = 'model';
   }
+  const candidates: EloCandidate[] = moves.map((m, i) => ({ uci: m.uci, san: uciToSan(fen, m.uci), cp: m.cp, loss: best - m.cp, prob: mix[i], simple: m.habit }));
+  const pick = candidates[idx];
   candidates.sort((a, b) => b.prob - a.prob);
   return { fen, level, uci: pick.uci, san: pick.san, profile, candidates, roll, search };
 }
