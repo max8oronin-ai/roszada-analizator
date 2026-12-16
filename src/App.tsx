@@ -3,7 +3,7 @@ import { Chess, DEFAULT_POSITION, validateFen, type Color } from 'chess.js';
 import { Chessboard, type PieceDropHandlerArgs, type SquareHandlerArgs } from 'react-chessboard';
 import { getEngines, type Score, type SearchInfo } from './engine/uci';
 import { attackers, gridFromFen, kingSq, nullMoveFen, other, sideToMove, uciToSan } from './lib/board';
-import { chooseEloMove, ELO_LEVELS, eloProfile, levelLabel, type EloChoice } from './lib/elo';
+import { chooseEloMove, ELO_LEVELS, eloProfile, levelLabel, type EloChoice, type EloLevel } from './lib/elo';
 import { CLASS_INFO, classifyMove, formatScore, GAME_OVER_CP, type MoveVerdict } from './lib/score';
 import { moveMotifs } from './lib/tactics';
 import { AnalysisPanel, MODES, type HistMove, type Mode } from './components/AnalysisPanel';
@@ -95,7 +95,7 @@ export default function App() {
   const [moves, setMoves] = useState<HistMove[]>(() => load('moves', []));
   const [cursor, setCursor] = useState<number>(() => load('cursor', 0));
   const [mode, setMode] = useState<Mode>(() => load('mode', 'full'));
-  const [eloIdx, setEloIdx] = useState<number>(() => load('poziom', 0));
+  const [eloIdx, setEloIdx] = useState<number>(() => Math.max(0, ELO_LEVELS.indexOf(load<EloLevel>('poziomElo', 400))));
   const [depth, setDepth] = useState<number>(() => load('depth', 18));
   const [multipv, setMultipv] = useState<number>(() => load('multipv', 3));
   const [orientation, setOrientation] = useState<'white' | 'black'>('white');
@@ -128,7 +128,7 @@ export default function App() {
 
   useEffect(() => { engines.analysis.ready.then(() => { setReady(true); setEngineName(engines.analysis.name); }); }, [engines]);
   useEffect(() => { save('startFen', startFen); save('moves', moves); save('cursor', safeCursor); }, [startFen, moves, safeCursor]);
-  useEffect(() => { save('mode', mode); save('poziom', eloIdx); save('depth', depth); save('multipv', multipv); }, [mode, eloIdx, depth, multipv]);
+  useEffect(() => { save('mode', mode); save('poziomElo', ELO_LEVELS[eloIdx]); save('depth', depth); save('multipv', multipv); }, [mode, eloIdx, depth, multipv]);
   useEffect(() => { save('log', log.slice(0, 200)); }, [log]);
   useEffect(() => { if (notice) { const t = setTimeout(() => setNotice(null), 3500); return () => clearTimeout(t); } }, [notice]);
 
@@ -405,7 +405,7 @@ export default function App() {
   const badge = lastMove && lastVerdict ? { sq: lastMove.to, ...CLASS_INFO[lastVerdict.cls] } : null;
   const position = edit ? Object.fromEntries(Object.entries(edit.pos).map(([k, v]) => [k, { pieceType: v }])) : fen;
   const topScore = edit ? null : (liveNow?.lines[0]?.score ?? cache[fen]?.lines[0]?.score ?? null);
-  const profile = eloProfile(level, engines.bot.eloMin, ready ? engines.bot.hasLimitStrength : true);
+  const profile = eloProfile(level);
 
   return (
     <div className="min-h-screen text-zinc-200">
@@ -524,8 +524,8 @@ export default function App() {
           {!edit && (
             <Card title="Graj z botem" className="w-full max-w-[720px]">
               <p className="mb-1.5 text-xs text-zinc-400">1. Wybierz, jak mocny ma być bot:</p>
-              <div className="mb-3 flex flex-wrap gap-1.5">
-                {ELO_LEVELS.map((l, i) => <Btn key={String(l)} active={eloIdx === i} onClick={() => setEloIdx(i)}>{levelLabel(l)}</Btn>)}
+              <div className="mb-3 grid grid-cols-5 gap-1.5 sm:grid-cols-9">
+                {ELO_LEVELS.map((l, i) => <Btn key={String(l)} className="!px-1 !py-1.5 text-sm" active={eloIdx === i} onClick={() => setEloIdx(i)}>{levelLabel(l)}</Btn>)}
               </div>
               <p className="mb-1.5 text-xs text-zinc-400">2. Wybierz swój kolor:</p>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -535,7 +535,7 @@ export default function App() {
               </div>
               <p className="mt-2 text-xs text-zinc-400">
                 {botSide === 'none' ? 'Bot wyłączony. Wybrany poziom:' : 'Bot gra na poziomie'} <b className="text-zinc-200">{levelLabel(level)}</b> {botTurn && <span className="text-sky-300">– myśli…</span>}
-                {botSide !== 'none' && 'Strzałki z podpowiedziami są wyłączone.'}
+                {botSide !== 'none' && ' · Strzałki z podpowiedziami są wyłączone.'}
               </p>
               <p className="mt-1 text-xs text-zinc-500">Tryby (Best Move, Tactical…) to tylko podpowiedzi dla Ciebie. Nie zmieniają siły bota.</p>
             </Card>
@@ -562,9 +562,9 @@ export default function App() {
                   <b className="text-white">{levelLabel(level)}{level !== 'MAX' ? ' ELO' : ''}</b>
                 </div>
                 <input type="range" min={0} max={ELO_LEVELS.length - 1} value={eloIdx} onChange={(e) => setEloIdx(+e.target.value)} className="w-full" />
-                <div className="mt-1 flex justify-between text-[9.5px] text-zinc-500">{ELO_LEVELS.map((l) => <span key={String(l)}>{l === 'MAX' ? 'MAX' : +l >= 1000 ? `${+l / 1000}k`.replace('.', ',') : l}</span>)}</div>
+                <div className="mt-1 flex justify-between text-[9.5px] text-zinc-500">{['400', '800', '1200', '1600', '2000', '2400', 'MAX'].map((l) => <span key={l}>{l}</span>)}</div>
                 <p className="mt-1.5 text-[11px] leading-4 text-zinc-500">
-                  {profile.method === 'human-model' ? (profile.thinkChance < 0.3 ? '🧪 Symulacja człowieka: patrzy 1 ruch do przodu i często coś przeocza. ' : '🧪 Symulacja człowieka: bierze darmowe figury i trochę liczy, ale dalsze kombinacje przeocza. ') : profile.method === 'uci-limit' ? '⚙ Prawdziwe ograniczenie siły silnika (UCI_Elo). ' : '🚀 Pełna siła silnika. '}
+                  {profile.method === 'human-model' ? `🧪 Bot dopasowany do prawdziwych graczy ~${level} z Chess.com. ` : '🚀 Pełna siła silnika. '}
                   Wpływa na tryb ELO i na bota.
                 </p>
               </div>
@@ -628,8 +628,8 @@ export default function App() {
 
           <Card title="Co jest prawdziwą analizą, a co symulacją?">
             <ul className="flex flex-col gap-1.5 text-xs leading-5 text-zinc-400">
-              <li><b className="text-lime-400">Silnik (prawdziwa analiza):</b> ocena w centypionach, najlepszy ruch, warianty MultiPV, głębokość, liczba pozycji, przewidywana kontynuacja, groźba przeciwnika, klasyfikacja ruchów (spadek szans wygranej liczony z ocen Stockfisha), poziomy 1800–2800 (UCI_Elo) i MAX.</li>
-              <li><b className="text-violet-300">Symulacja:</b> poziomy 400–1600 – Stockfish nie gra słabiej niż ~{engines.bot.eloMin} ELO, a tuż powyżej też myli się nieludzko, więc gra model człowieka. Część ruchów wybiera „na oko”, patrząc jeden ruch do przodu, a część płytkim liczeniem Stockfisha. Im niższy poziom, tym częściej przeocza darmowe figury i ataki na swoje. Poziom 400 w ogóle nie używa Stockfisha do wyboru ruchu. Debiut gra nawykami. Liczby ELO to przybliżenie, nie skalibrowany ranking.</li>
+              <li><b className="text-lime-400">Silnik (prawdziwa analiza):</b> ocena w centypionach, najlepszy ruch, warianty MultiPV, głębokość, liczba pozycji, przewidywana kontynuacja, groźba przeciwnika, klasyfikacja ruchów (spadek szans wygranej liczony z ocen Stockfisha) i poziom MAX.</li>
+              <li><b className="text-violet-300">Symulacja:</b> poziomy 400–2800, co 100 punktów. Każdy bot jest dopasowany do prawdziwych partii ludzi z tym ratingiem na Chess.com: tak samo często robi małe i duże błędy, bierze darmowe figury, podstawia swoje i widzi maty w 1. Część ruchów wybiera „na oko”, resztę płytkim liczeniem Stockfisha z losowym rozrzutem. Od 2100 boty są dodatkowo wzmocnione meczami, bo z samymi ludzkimi błędami grały za słabo. To odtworzenie statystyk błędów, nie stylu konkretnej osoby, więc siła może się trochę różnić od prawdziwego rankingu.</li>
               <li><b className="text-yellow-300">Heurystyki:</b> nazwy motywów taktycznych, cechy pozycyjne, plan strategiczny i słowne uzasadnienia są wyprowadzane regułami z ustawienia figur i wariantów silnika. „Pewność” to szacunek z głębokości, stabilności ruchu i przewagi nad 2. wariantem.</li>
             </ul>
           </Card>

@@ -160,7 +160,7 @@ function EloView({ fen, live, eloChoice, eloLevel, onReroll }: Props) {
   const reasons = useMemo(() => (choice ? explainMove(fen, choice.uci, live?.done ? live : null) : []), [choice?.uci, fen, live?.done]);
   const methodChip = choice?.profile.method === 'human-model'
     ? <Chip color="#5b3f8a">SYMULACJA poziomu</Chip>
-    : choice?.profile.method === 'uci-limit' ? <Chip color="#2f5d8a">Stockfish UCI_Elo</Chip> : <Chip color="#45753c">Pełna siła</Chip>;
+    : <Chip color="#45753c">Pełna siła</Chip>;
   return (
     <Card title={`Ruch na poziomie ${levelLabel(eloLevel)} ELO`} right={<Btn className="!px-2 !py-1 text-xs" onClick={onReroll} title="Wylosuj ponownie (ruch jest losowany zgodnie z modelem poziomu)">⟳ Losuj</Btn>}>
       {!choice ? <p className="text-sm text-zinc-400">Dobieram ruch dla poziomu {levelLabel(eloLevel)}…</p> : (
@@ -170,6 +170,7 @@ function EloView({ fen, live, eloChoice, eloLevel, onReroll }: Props) {
             {methodChip}
             {choice.roll === 'glance' && <Chip color="#5b3f8a">„na oko” – 1 ruch do przodu</Chip>}
             {choice.roll === 'model' && <Chip color="#2f5d8a">płytkie liczenie</Chip>}
+            {choice.roll === 'focus' && <Chip color="#2f7d6a">skupienie</Chip>}
             {choice.missed.map((m) => <Chip key={m} color="#7a2a20">{m}</Chip>)}
             {choice.roll === 'mate' && <Chip color="#45753c">widzi mata</Chip>}
           </div>

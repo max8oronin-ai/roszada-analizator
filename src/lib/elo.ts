@@ -1,21 +1,21 @@
-// System poziomów ELO.
-//  • 400–1600: Stockfish nie schodzi poniżej ~1320 ELO, a tuż powyżej gra nieludzko, więc stosujemy własny model człowieka.
-//    Gracz patrzy TYLKO na jeden ruch "na oko": czy coś bije, czy pole jest bezpieczne, czy jego figura
-//    jest atakowana. Każde z tych sprawdzeń robi z pewnym prawdopodobieństwem (zależnym od ELO), a dalekich
-//    kombinacji i ataków na kilka ruchów nie widzi wcale. Od 600 ELO część ruchów to płytkie liczenie Stockfisha.
-//  • 1800–2800: natywne ograniczenie siły Stockfisha (UCI_LimitStrength + UCI_Elo).
-//  • MAX: pełna siła, bez ograniczeń.
+// System poziomów ELO (co 100 punktów).
+//  • 400–2800: model człowieka dopasowany do prawdziwych partii z Chess.com (rapid; od 2200 także blitz).
+//    Dla każdego ratingu zmierzono u ludzi średnią stratę, częstość błędów różnej wielkości, branie darmowych figur,
+//    podstawianie, maty w 1 i częstość bić, a parametry w eloLevels.ts dobrano tak, żeby bot miał te same liczby.
+//    Ruch powstaje jednym z trzech sposobów: rzut oka (1 ruch do przodu), płytkie liczenie albo skupienie.
+//    Potem siła została wyrównana meczami bot–bot (od 2100 boty są wyraźnie dokładniejsze niż ludzie z tym ratingiem).
+//  • MAX: pełna siła Stockfisha.
 import { Chess } from 'chess.js';
-import type { SearchInfo, UciEngine } from '../engine/uci';
+import type { Score, SearchInfo, UciEngine } from '../engine/uci';
+import { LEVEL_PARAMS } from './eloLevels';
 import { attackers, gridFromFen, hangingPieces, other, sideToMove, sqIdx, uciToSan, VALUE } from './board';
-import { moverCp } from './score';
 
 export type EloLevel = number | 'MAX';
-export const ELO_LEVELS: EloLevel[] = [400, 600, 800, 1000, 1200, 1400, 1600, 1800, 2000, 2200, 2500, 2800, 'MAX'];
+export const ELO_LEVELS: EloLevel[] = [...Array.from({ length: 25 }, (_, i) => 400 + i * 100), 'MAX'];
 
 export interface EloProfile {
   level: EloLevel;
-  method: 'human-model' | 'uci-limit' | 'full';
+  method: 'human-model' | 'full';
   thinkChance: number; // szansa, że ruch jest wybrany płytkim liczeniem Stockfisha (reszta: "na oko")
   depth: number; // głębokość tego liczenia
   temperature: number; // cp – rozrzut wyboru przy liczeniu
@@ -27,53 +27,28 @@ export interface EloProfile {
   seeMate: number; // szansa zauważenia mata w 1
   noise: number; // cp – przypadkowość wyboru "na oko"
   habits: number;
-  movetime?: number;
+  captureBias: number; // skłonność do bicia przy liczeniu
+  focusChance: number; // jaka część liczenia to "skupienie" – głębiej i dokładniej
+  focusDepth: number;
+  focusTemp: number;
   description: string;
 }
 
-type HumanParams = Omit<EloProfile, 'level' | 'method' | 'description' | 'movetime'>;
-/** Do tego poziomu gra model człowieka. UCI_Elo=1400 przegrywało w testach z modelem 1200 i przegapiało darmowe figury. */
-const HUMAN_MAX = 1600;
-/** Wartość UCI_Elo dla poziomów z natywnym ograniczeniem – podniesiona, bo w testach UCI_Elo=1800 przegrywało z modelem 1600. */
-const UCI_FOR: Record<number, number> = { 1800: 2450, 2000: 2600, 2200: 2750, 2500: 2950, 2800: 3150 };
-export const uciEloFor = (level: number) => UCI_FOR[level] ?? level;
-const HUMAN: Record<number, HumanParams> = {
-  400: { thinkChance: 0, depth: 1, temperature: 150, noticeCapture: 0.6, seeFree: 0.75, farVision: 0.7, checkSafety: 0.3, seeThreats: 0.3, seeMate: 0.3, noise: 80, habits: 1 },
-  600: { thinkChance: 0.1, depth: 1, temperature: 80, noticeCapture: 0.72, seeFree: 0.87, farVision: 0.82, checkSafety: 0.6, seeThreats: 0.58, seeMate: 0.5, noise: 58, habits: 1 },
-  800: { thinkChance: 0.32, depth: 2, temperature: 52, noticeCapture: 0.86, seeFree: 0.95, farVision: 0.92, checkSafety: 0.8, seeThreats: 0.77, seeMate: 0.8, noise: 42, habits: 0.8 },
-  1000: { thinkChance: 0.5, depth: 2, temperature: 38, noticeCapture: 0.93, seeFree: 0.98, farVision: 0.96, checkSafety: 0.9, seeThreats: 0.88, seeMate: 0.92, noise: 34, habits: 0.6 },
-  1200: { thinkChance: 0.75, depth: 3, temperature: 30, noticeCapture: 0.97, seeFree: 0.995, farVision: 0.985, checkSafety: 0.95, seeThreats: 0.94, seeMate: 0.97, noise: 28, habits: 0.4 },
-  1400: { thinkChance: 0.88, depth: 4, temperature: 26, noticeCapture: 0.99, seeFree: 1, farVision: 0.99, checkSafety: 0.97, seeThreats: 0.97, seeMate: 1, noise: 25, habits: 0.3 },
-  1600: { thinkChance: 0.94, depth: 5, temperature: 25, noticeCapture: 1, seeFree: 1, farVision: 1, checkSafety: 0.99, seeThreats: 0.99, seeMate: 1, noise: 20, habits: 0.2 },
-  // poniżej: tylko gdy silnik nie obsługuje UCI_Elo
-  1800: { thinkChance: 0.88, depth: 8, temperature: 22, noticeCapture: 1, seeFree: 1, farVision: 1, checkSafety: 0.97, seeThreats: 0.96, seeMate: 1, noise: 25, habits: 0 },
-  2000: { thinkChance: 0.94, depth: 10, temperature: 15, noticeCapture: 1, seeFree: 1, farVision: 1, checkSafety: 1, seeThreats: 1, seeMate: 1, noise: 20, habits: 0 },
-  2200: { thinkChance: 1, depth: 12, temperature: 10, noticeCapture: 1, seeFree: 1, farVision: 1, checkSafety: 1, seeThreats: 1, seeMate: 1, noise: 10, habits: 0 },
-  2500: { thinkChance: 1, depth: 14, temperature: 5, noticeCapture: 1, seeFree: 1, farVision: 1, checkSafety: 1, seeThreats: 1, seeMate: 1, noise: 5, habits: 0 },
-  2800: { thinkChance: 1, depth: 16, temperature: 2, noticeCapture: 1, seeFree: 1, farVision: 1, checkSafety: 1, seeThreats: 1, seeMate: 1, noise: 2, habits: 0 },
-};
+export type HumanParams = Omit<EloProfile, 'level' | 'method' | 'description'>;
 
-export function eloProfile(level: EloLevel, engineEloMin = 1320, hasLimit = true): EloProfile {
-  const zero: HumanParams = { thinkChance: 1, depth: 0, temperature: 0, noticeCapture: 1, seeFree: 1, farVision: 1, checkSafety: 1, seeThreats: 1, seeMate: 1, noise: 0, habits: 0 };
+export function eloProfile(level: EloLevel): EloProfile {
   if (level === 'MAX') {
+    const zero: HumanParams = { thinkChance: 1, depth: 0, temperature: 0, noticeCapture: 1, seeFree: 1, farVision: 1, checkSafety: 1, seeThreats: 1, seeMate: 1, noise: 0, habits: 0, captureBias: 0, focusChance: 0, focusDepth: 0, focusTemp: 0 };
     return { level, method: 'full', ...zero, description: 'Pełna siła Stockfisha – zawsze najlepszy ruch na zadanej głębokości.' };
   }
-  if (level > HUMAN_MAX && level >= engineEloMin && hasLimit) {
-    const movetime = Math.round(250 + ((level - 1400) / 1400) * 900);
-    return {
-      level, method: 'uci-limit', ...zero, movetime,
-      description: `Natywne ograniczenie siły Stockfisha: UCI_LimitStrength=true, UCI_Elo=${uciEloFor(level)}, czas ${movetime} ms na ruch.`,
-    };
-  }
-  const p = HUMAN[level];
+  const p = LEVEL_PARAMS[level];
   const pct = (x: number) => Math.round(x * 100);
   return {
     level, method: 'human-model', ...p,
-    description: `Model człowieka: patrzy tylko jeden ruch do przodu, nie widzi dalekich ataków ani kombinacji. ` +
-      `Zauważa darmową figurę w ${pct(p.seeFree)}% przypadków (z daleka w ${pct(p.seeFree * p.farVision)}%), sprawdza, czy pole jest bezpieczne, w ${pct(p.checkSafety)}%, ` +
-      `widzi atak na swoją figurę w ${pct(p.seeThreats)}%, mata w 1 w ${pct(p.seeMate)}%.` +
-      (p.thinkChance ? ` W ${pct(p.thinkChance)}% ruchów liczy płytko (Stockfish, głębokość ${p.depth}).` : ' Nie używa Stockfisha do wyboru ruchu.') +
-      ' Nie zna teorii debiutów – gra nawykami.',
+    description: `Model człowieka dopasowany do prawdziwych partii graczy ~${level} z Chess.com` +
+      (level <= 2000 ? ': myli się mniej więcej tak często i tak mocno jak oni. ' : ', a potem wzmocniony meczami, bo przy samych ludzkich błędach grał za słabo. ') +
+      `${pct(1 - p.thinkChance)}% ruchów wybiera „na oko”, ${pct(p.thinkChance * (1 - p.focusChance))}% płytkim liczeniem (głębokość ${p.depth}), ` +
+      `${pct(p.thinkChance * p.focusChance)}% w skupieniu (głębokość ${p.focusDepth}). Mata w 1 widzi w ${pct(p.seeMate)}% przypadków. Nie zna teorii debiutów.`,
   };
 }
 
@@ -106,7 +81,7 @@ export function habitScore(fen: string, uci: string): number {
 }
 
 /** Stałe cechy ruchu widziane "na oko" (tylko jeden ruch do przodu). */
-interface MoveFeat {
+export interface MoveFeat {
   uci: string;
   capVal: number; // wartość zbijanej figury
   free: boolean; // bicie za darmo: figura niebroniona albo droższa od bijącej
@@ -120,7 +95,7 @@ interface MoveFeat {
   habit: number;
 }
 
-function features(fen: string): MoveFeat[] {
+export function features(fen: string): MoveFeat[] {
   const c0 = new Chess(fen);
   const me = c0.turn();
   const op = other(me);
@@ -155,12 +130,12 @@ function features(fen: string): MoveFeat[] {
   });
 }
 
-interface Glance { safety: boolean; threats: boolean; mate: boolean; missedFree: number }
+export interface Glance { safety: boolean; threats: boolean; mate: boolean; missedFree: number }
 
 /** Jeden "rzut oka": losuje, co gracz w tym ruchu sprawdził, i zwraca indeks wybranego ruchu. */
-function glance(f: MoveFeat[], p: EloProfile, early: boolean): { idx: number; g: Glance } {
+export function glance(f: MoveFeat[], p: HumanParams, early: boolean): { idx: number; g: Glance } {
   const g: Glance = { safety: Math.random() < p.checkSafety, threats: Math.random() < p.seeThreats, mate: Math.random() < p.seeMate, missedFree: 0 };
-  const hw = early ? 1.6 : p.habits;
+  const hw = p.habits * (early ? 1.6 : 1);
   let best = -Infinity, idx = 0;
   f.forEach((m, i) => {
     let v = m.habit * 60 * hw + m.promo * 100 + (m.checks ? 25 : 0);
@@ -168,13 +143,30 @@ function glance(f: MoveFeat[], p: EloProfile, early: boolean): { idx: number; g:
       if (Math.random() < (m.free ? p.seeFree : p.noticeCapture) * (m.far ? p.farVision : 1)) v += m.capVal * 100;
       else if (m.free) g.missedFree = Math.max(g.missedFree, m.capVal - m.unsafe);
     }
-    if (g.mate && m.mates) v += 5000;
+    if (m.mates) v += g.mate ? 5000 : -5000;
     if (g.safety) v -= m.unsafe * 100;
     if (g.threats) v -= m.hangingAfter * 100;
     v += p.noise * -Math.log(-Math.log(Math.random() + 1e-12) + 1e-12); // szum Gumbela
     if (v > best) { best = v; idx = i; }
   });
   return { idx, g };
+}
+
+/**
+ * Użyteczność oceny dla człowieka: różnice wokół równej pozycji liczą się najbardziej, a w wygranej/przegranej
+ * pozycji ludzie grają luźniej (oparte na szansach wygranej, w skali zbliżonej do centypionów przy 0).
+ */
+export function humanUtility(cp: number) {
+  const squash = 1087 * (1 / (1 + Math.exp(-0.00368208 * cp)) - 0.5);
+  const clip = Math.max(-2000, Math.min(2000, cp));
+  return 0.8 * squash + 0.2 * clip + (cp > 9000 ? 300 : cp < -9000 ? -300 : 0);
+}
+
+/** Rozkład wyboru przy płytkim liczeniu. cps = oceny wszystkich legalnych ruchów z perspektywy grającego. */
+export function thinkProbs(f: MoveFeat[], p: HumanParams, early: boolean, cps: number[], temperature = p.temperature): number[] {
+  const u = cps.map(humanUtility);
+  const best = Math.max(...u);
+  return softmax(u.map((x, i) => -(best - x) / temperature + p.habits * (early ? 1.2 : 0.3) * f[i].habit + (f[i].capVal ? p.captureBias : 0)));
 }
 
 export interface EloCandidate { uci: string; san: string; cp: number | null; loss: number | null; prob: number; simple: number }
@@ -186,7 +178,7 @@ export interface EloChoice {
   san: string;
   profile: EloProfile;
   candidates: EloCandidate[];
-  roll: 'glance' | 'model' | 'mate' | 'engine';
+  roll: 'glance' | 'model' | 'focus' | 'mate' | 'engine';
   missed: string[]; // czego gracz nie sprawdził w tym ruchu
   search: SearchInfo | null;
 }
@@ -209,66 +201,100 @@ function sample(p: number[]) {
 
 export async function chooseEloMove(engine: UciEngine, fen: string, level: EloLevel, fullDepth: number, signal?: AbortSignal): Promise<EloChoice | null> {
   await engine.ready;
-  const profile = eloProfile(level, engine.eloMin, engine.hasLimitStrength);
+  const profile = eloProfile(level);
   const mover = sideToMove(fen);
 
-  if (profile.method === 'full' || profile.method === 'uci-limit') {
-    const search = await engine.search(
-      profile.method === 'full'
-        ? { fen, depth: fullDepth, multipv: 1, signal }
-        : { fen, movetime: profile.movetime, multipv: 1, limitElo: uciEloFor(level as number), signal },
-    );
+  if (profile.method === 'full') {
+    const search = await engine.search({ fen, depth: fullDepth, multipv: 1, signal });
     if (search.aborted || !search.bestmove) return null;
     return { fen, level, uci: search.bestmove, san: uciToSan(fen, search.bestmove), profile, candidates: [], roll: 'engine', missed: [], search };
   }
 
-  const feats = features(fen);
-  if (!feats.length) return null;
+  const all = features(fen);
+  if (!all.length) return null;
   const early = +(fen.split(' ')[5] ?? 1) <= 8;
 
-  // płytkie liczenie Stockfisha – tylko gdy poziom w ogóle go używa
+  // Mat w 1: gracz albo go widzi i gra, albo przeocza (wtedy wybiera spośród pozostałych ruchów).
+  const mates = all.filter((m) => m.mates);
+  const rest = all.filter((m) => !m.mates);
+  const pMate = mates.length ? (rest.length ? profile.seeMate : 1) : 0;
+  const seesMate = Math.random() < pMate;
+  const feats = rest.length ? rest : all;
+
+  // Liczenie Stockfishem: zwykłe (płytkie) i w skupieniu (głębiej, z mniejszym rozrzutem).
   let search: SearchInfo | null = null;
-  let pThink: number[] | null = null;
+  let pShallow: number[] | null = null;
+  let pFocus: number[] | null = null;
   const cpOf = new Map<string, number>();
-  if (profile.thinkChance > 0) {
-    search = await engine.search({ fen, depth: profile.depth, multipv: Math.min(feats.length, 80), signal });
-    if (search.aborted) return null;
-    search.lines.filter((l) => l.pv.length).forEach((l) => cpOf.set(l.pv[0], moverCp(l.score, mover)));
-    const worst = Math.min(...cpOf.values());
-    const cps = feats.map((m) => cpOf.get(m.uci) ?? worst - 50);
-    const best = Math.max(...cps);
-    pThink = softmax(cps.map((cp, i) => -(best - cp) / profile.temperature + (early ? 1.2 : 0.3 * profile.habits) * feats[i].habit));
-  } else if (signal?.aborted) return null;
+  const think = async (depth: number, temperature: number) => {
+    const res = await engine.search({ fen, depth, multipv: all.length, signal });
+    if (res.aborted) return null;
+    const own = new Map(res.lines.filter((l) => l.pv.length).map((l) => [l.pv[0], mateAwareCp(l.score, mover)]));
+    if (!own.size) return null;
+    own.forEach((v, k) => cpOf.set(k, v)); // w panelu pokazujemy oceny z głębszego liczenia
+    search = res;
+    const worst = Math.min(...own.values());
+    return thinkProbs(feats, profile, early, feats.map((m) => own.get(m.uci) ?? worst), temperature);
+  };
+  const wShallow = profile.thinkChance * (1 - profile.focusChance);
+  const wFocus = profile.thinkChance * profile.focusChance;
+  if (!seesMate) {
+    const plan: ['s' | 'f', number][] = [['s', profile.depth], ['f', profile.focusDepth]];
+    plan.sort((a, b) => a[1] - b[1]);
+    for (const [kind] of plan) {
+      if (kind === 's' && wShallow > 0.001) pShallow = await think(profile.depth, profile.temperature);
+      if (kind === 'f' && wFocus > 0.001) pFocus = await think(profile.focusDepth, profile.focusTemp);
+      if (signal?.aborted) return null;
+    }
+  }
 
   // rozkład "na oko" szacowany próbkami
   const counts = new Array(feats.length).fill(0);
   const N = 300;
   for (let k = 0; k < N; k++) counts[glance(feats, profile, early).idx]++;
-  const mix = feats.map((_, i) => (1 - profile.thinkChance) * (counts[i] / N) + (pThink ? profile.thinkChance * pThink[i] : 0));
+  const ws = pShallow ? wShallow : 0;
+  const wf = pFocus ? wFocus : 0;
+  const mix = feats.map((_, i) => (1 - pMate) * ((1 - ws - wf) * (counts[i] / N) + ws * (pShallow?.[i] ?? 0) + wf * (pFocus?.[i] ?? 0)));
 
-  let idx: number;
+  let uci: string;
   let roll: EloChoice['roll'];
-  let missed: string[] = [];
-  if (pThink && Math.random() < profile.thinkChance) {
-    idx = sample(pThink);
-    roll = 'model';
+  const missed: string[] = [];
+  if (seesMate) {
+    uci = mates[Math.floor(Math.random() * mates.length)].uci;
+    roll = 'mate';
   } else {
-    const r = glance(feats, profile, early);
-    idx = r.idx;
-    roll = feats[idx].mates && r.g.mate ? 'mate' : 'glance';
-    if (!r.g.safety && feats[idx].unsafe > 0) missed.push('nie sprawdził, czy pole jest bezpieczne');
-    if (!r.g.threats && feats[idx].hangingAfter > 0) missed.push('nie zauważył ataku na swoją figurę');
-    if (r.g.missedFree >= 3 && feats[idx].capVal - feats[idx].unsafe < r.g.missedFree) missed.push('nie zauważył darmowej figury');
-    if (!r.g.mate && feats.some((m) => m.mates)) missed.push('nie zauważył mata w 1');
+    if (mates.length) missed.push('nie zauważył mata w 1');
+    const x = Math.random();
+    if (pFocus && x < wf) {
+      uci = feats[sample(pFocus)].uci;
+      roll = 'focus';
+    } else if (pShallow && x < wf + ws) {
+      uci = feats[sample(pShallow)].uci;
+      roll = 'model';
+    } else {
+      const { idx, g } = glance(feats, profile, early);
+      const f = feats[idx];
+      uci = f.uci;
+      roll = 'glance';
+      if (!g.safety && f.unsafe > 0) missed.push('nie sprawdził, czy pole jest bezpieczne');
+      if (!g.threats && f.hangingAfter > 0) missed.push('nie zauważył ataku na swoją figurę');
+      if (g.missedFree >= 3 && f.capVal - f.unsafe < g.missedFree) missed.push('nie zauważył darmowej figury');
+    }
   }
   const bestCp = cpOf.size ? Math.max(...cpOf.values()) : null;
-  const candidates: EloCandidate[] = feats.map((m, i) => {
+  const cand = (m: MoveFeat, prob: number): EloCandidate => {
     const cp = cpOf.get(m.uci) ?? null;
-    return { uci: m.uci, san: uciToSan(fen, m.uci), cp, loss: cp !== null && bestCp !== null ? bestCp - cp : null, prob: mix[i], simple: m.habit };
-  });
-  const pick = candidates[idx];
+    return { uci: m.uci, san: uciToSan(fen, m.uci), cp, loss: cp !== null && bestCp !== null ? bestCp - cp : null, prob, simple: m.habit };
+  };
+  const candidates = [...feats.map((m, i) => cand(m, mix[i])), ...(rest.length ? mates.map((m) => cand(m, pMate / mates.length)) : [])];
   candidates.sort((a, b) => b.prob - a.prob);
-  return { fen, level, uci: pick.uci, san: pick.san, profile, candidates, roll, missed, search };
+  return { fen, level, uci, san: uciToSan(fen, uci), profile, candidates, roll, missed, search };
+}
+
+/** Ocena z perspektywy grającego; mat = ±10000 (bliższy mat = większa wartość) – tak samo jak przy dopasowaniu do ludzi. */
+function mateAwareCp(s: Score, mover: 'w' | 'b') {
+  const v = s.type === 'mate' ? (s.value > 0 ? 10000 - s.value : -10000 - s.value) : Math.max(-9000, Math.min(9000, s.value));
+  return mover === 'w' ? v : -v;
 }
 
 export const levelLabel = (l: EloLevel) => (l === 'MAX' ? 'MAX' : `${l}`);
