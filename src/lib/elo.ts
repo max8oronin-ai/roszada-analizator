@@ -3,7 +3,7 @@
 //    Dla każdego ratingu zmierzono u ludzi średnią stratę, częstość błędów różnej wielkości, branie darmowych figur,
 //    podstawianie, maty w 1 i częstość bić, a parametry w eloLevels.ts dobrano tak, żeby bot miał te same liczby.
 //    Ruch powstaje jednym z trzech sposobów: rzut oka (1 ruch do przodu), płytkie liczenie albo skupienie.
-//    Potem siła została wyrównana meczami bot–bot (od 2100 boty są wyraźnie dokładniejsze niż ludzie z tym ratingiem).
+//    Potem siłę wyrównano meczami i podniesiono po partiach z prawdziwym graczem, więc boty mylą się rzadziej niż ludzie z tym ratingiem.
 //  • MAX: pełna siła Stockfisha.
 import { Chess } from 'chess.js';
 import type { Score, SearchInfo, UciEngine } from '../engine/uci';
@@ -46,7 +46,7 @@ export function eloProfile(level: EloLevel): EloProfile {
   return {
     level, method: 'human-model', ...p,
     description: `Model człowieka dopasowany do prawdziwych partii graczy ~${level} z Chess.com` +
-      (level <= 2000 ? ': myli się mniej więcej tak często i tak mocno jak oni. ' : ', a potem wzmocniony meczami, bo przy samych ludzkich błędach grał za słabo. ') +
+      ', a potem wzmocniony po partiach z prawdziwym graczem. Myli się trochę rzadziej niż ludzie, bo jego błędy są przypadkowe i łatwiej je wykorzystać. ' +
       `${pct(1 - p.thinkChance)}% ruchów wybiera „na oko”, ${pct(p.thinkChance * (1 - p.focusChance))}% płytkim liczeniem (głębokość ${p.depth}), ` +
       `${pct(p.thinkChance * p.focusChance)}% w skupieniu (głębokość ${p.focusDepth}). Mata w 1 widzi w ${pct(p.seeMate)}% przypadków. Nie zna teorii debiutów.`,
   };
