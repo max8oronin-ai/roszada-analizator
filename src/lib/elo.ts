@@ -1,9 +1,9 @@
 // System poziomów ELO.
-//  • 400–1200: Stockfish nie schodzi poniżej ~1320 ELO, więc stosujemy własny model człowieka.
+//  • 400–1600: Stockfish nie schodzi poniżej ~1320 ELO, a tuż powyżej gra nieludzko, więc stosujemy własny model człowieka.
 //    Gracz patrzy TYLKO na jeden ruch "na oko": czy coś bije, czy pole jest bezpieczne, czy jego figura
 //    jest atakowana. Każde z tych sprawdzeń robi z pewnym prawdopodobieństwem (zależnym od ELO), a dalekich
-//    kombinacji i ataków na kilka ruchów nie widzi wcale. Od 800 ELO część ruchów to płytkie liczenie Stockfisha.
-//  • 1400–2800: natywne ograniczenie siły Stockfisha (UCI_LimitStrength + UCI_Elo).
+//    kombinacji i ataków na kilka ruchów nie widzi wcale. Od 600 ELO część ruchów to płytkie liczenie Stockfisha.
+//  • 1800–2800: natywne ograniczenie siły Stockfisha (UCI_LimitStrength + UCI_Elo).
 //  • MAX: pełna siła, bez ograniczeń.
 import { Chess } from 'chess.js';
 import type { SearchInfo, UciEngine } from '../engine/uci';
@@ -19,7 +19,9 @@ export interface EloProfile {
   thinkChance: number; // szansa, że ruch jest wybrany płytkim liczeniem Stockfisha (reszta: "na oko")
   depth: number; // głębokość tego liczenia
   temperature: number; // cp – rozrzut wyboru przy liczeniu
-  noticeCapture: number; // szansa zauważenia możliwego bicia
+  noticeCapture: number; // szansa zauważenia zwykłego bicia (wymiany)
+  seeFree: number; // szansa zauważenia DARMOWEJ figury (niebronionej lub droższej od bijącej)
+  farVision: number; // mnożnik dla bić z daleka (goniec/wieża/hetman o 3+ pola)
   checkSafety: number; // szansa sprawdzenia, czy pole docelowe jest bezpieczne
   seeThreats: number; // szansa zauważenia, że własna figura jest atakowana
   seeMate: number; // szansa zauważenia mata w 1
@@ -30,32 +32,37 @@ export interface EloProfile {
 }
 
 type HumanParams = Omit<EloProfile, 'level' | 'method' | 'description' | 'movetime'>;
+/** Do tego poziomu gra model człowieka. UCI_Elo=1400 przegrywało w testach z modelem 1200 i przegapiało darmowe figury. */
+const HUMAN_MAX = 1600;
+/** Wartość UCI_Elo dla poziomów z natywnym ograniczeniem – podniesiona, bo w testach UCI_Elo=1800 przegrywało z modelem 1600. */
+const UCI_FOR: Record<number, number> = { 1800: 2450, 2000: 2600, 2200: 2750, 2500: 2950, 2800: 3150 };
+export const uciEloFor = (level: number) => UCI_FOR[level] ?? level;
 const HUMAN: Record<number, HumanParams> = {
-  400: { thinkChance: 0, depth: 1, temperature: 150, noticeCapture: 0.55, checkSafety: 0.15, seeThreats: 0.2, seeMate: 0.25, noise: 85, habits: 1 },
-  600: { thinkChance: 0, depth: 1, temperature: 120, noticeCapture: 0.7, checkSafety: 0.5, seeThreats: 0.48, seeMate: 0.45, noise: 60, habits: 1 },
-  800: { thinkChance: 0.15, depth: 1, temperature: 60, noticeCapture: 0.82, checkSafety: 0.6, seeThreats: 0.55, seeMate: 0.7, noise: 50, habits: 0.8 },
-  1000: { thinkChance: 0.3, depth: 2, temperature: 45, noticeCapture: 0.9, checkSafety: 0.75, seeThreats: 0.7, seeMate: 0.85, noise: 40, habits: 0.6 },
-  1200: { thinkChance: 0.6, depth: 3, temperature: 30, noticeCapture: 0.95, checkSafety: 0.9, seeThreats: 0.85, seeMate: 0.95, noise: 30, habits: 0.4 },
+  400: { thinkChance: 0, depth: 1, temperature: 150, noticeCapture: 0.6, seeFree: 0.75, farVision: 0.7, checkSafety: 0.3, seeThreats: 0.3, seeMate: 0.3, noise: 80, habits: 1 },
+  600: { thinkChance: 0.1, depth: 1, temperature: 80, noticeCapture: 0.72, seeFree: 0.87, farVision: 0.82, checkSafety: 0.6, seeThreats: 0.58, seeMate: 0.5, noise: 58, habits: 1 },
+  800: { thinkChance: 0.32, depth: 2, temperature: 52, noticeCapture: 0.86, seeFree: 0.95, farVision: 0.92, checkSafety: 0.8, seeThreats: 0.77, seeMate: 0.8, noise: 42, habits: 0.8 },
+  1000: { thinkChance: 0.5, depth: 2, temperature: 38, noticeCapture: 0.93, seeFree: 0.98, farVision: 0.96, checkSafety: 0.9, seeThreats: 0.88, seeMate: 0.92, noise: 34, habits: 0.6 },
+  1200: { thinkChance: 0.75, depth: 3, temperature: 30, noticeCapture: 0.97, seeFree: 0.995, farVision: 0.985, checkSafety: 0.95, seeThreats: 0.94, seeMate: 0.97, noise: 28, habits: 0.4 },
+  1400: { thinkChance: 0.88, depth: 4, temperature: 26, noticeCapture: 0.99, seeFree: 1, farVision: 0.99, checkSafety: 0.97, seeThreats: 0.97, seeMate: 1, noise: 25, habits: 0.3 },
+  1600: { thinkChance: 0.94, depth: 5, temperature: 25, noticeCapture: 1, seeFree: 1, farVision: 1, checkSafety: 0.99, seeThreats: 0.99, seeMate: 1, noise: 20, habits: 0.2 },
   // poniżej: tylko gdy silnik nie obsługuje UCI_Elo
-  1400: { thinkChance: 0.7, depth: 5, temperature: 40, noticeCapture: 0.97, checkSafety: 0.92, seeThreats: 0.9, seeMate: 1, noise: 40, habits: 0.2 },
-  1600: { thinkChance: 0.8, depth: 6, temperature: 30, noticeCapture: 1, checkSafety: 0.95, seeThreats: 0.93, seeMate: 1, noise: 30, habits: 0.1 },
-  1800: { thinkChance: 0.88, depth: 8, temperature: 22, noticeCapture: 1, checkSafety: 0.97, seeThreats: 0.96, seeMate: 1, noise: 25, habits: 0 },
-  2000: { thinkChance: 0.94, depth: 10, temperature: 15, noticeCapture: 1, checkSafety: 1, seeThreats: 1, seeMate: 1, noise: 20, habits: 0 },
-  2200: { thinkChance: 1, depth: 12, temperature: 10, noticeCapture: 1, checkSafety: 1, seeThreats: 1, seeMate: 1, noise: 10, habits: 0 },
-  2500: { thinkChance: 1, depth: 14, temperature: 5, noticeCapture: 1, checkSafety: 1, seeThreats: 1, seeMate: 1, noise: 5, habits: 0 },
-  2800: { thinkChance: 1, depth: 16, temperature: 2, noticeCapture: 1, checkSafety: 1, seeThreats: 1, seeMate: 1, noise: 2, habits: 0 },
+  1800: { thinkChance: 0.88, depth: 8, temperature: 22, noticeCapture: 1, seeFree: 1, farVision: 1, checkSafety: 0.97, seeThreats: 0.96, seeMate: 1, noise: 25, habits: 0 },
+  2000: { thinkChance: 0.94, depth: 10, temperature: 15, noticeCapture: 1, seeFree: 1, farVision: 1, checkSafety: 1, seeThreats: 1, seeMate: 1, noise: 20, habits: 0 },
+  2200: { thinkChance: 1, depth: 12, temperature: 10, noticeCapture: 1, seeFree: 1, farVision: 1, checkSafety: 1, seeThreats: 1, seeMate: 1, noise: 10, habits: 0 },
+  2500: { thinkChance: 1, depth: 14, temperature: 5, noticeCapture: 1, seeFree: 1, farVision: 1, checkSafety: 1, seeThreats: 1, seeMate: 1, noise: 5, habits: 0 },
+  2800: { thinkChance: 1, depth: 16, temperature: 2, noticeCapture: 1, seeFree: 1, farVision: 1, checkSafety: 1, seeThreats: 1, seeMate: 1, noise: 2, habits: 0 },
 };
 
 export function eloProfile(level: EloLevel, engineEloMin = 1320, hasLimit = true): EloProfile {
-  const zero: HumanParams = { thinkChance: 1, depth: 0, temperature: 0, noticeCapture: 1, checkSafety: 1, seeThreats: 1, seeMate: 1, noise: 0, habits: 0 };
+  const zero: HumanParams = { thinkChance: 1, depth: 0, temperature: 0, noticeCapture: 1, seeFree: 1, farVision: 1, checkSafety: 1, seeThreats: 1, seeMate: 1, noise: 0, habits: 0 };
   if (level === 'MAX') {
     return { level, method: 'full', ...zero, description: 'Pełna siła Stockfisha – zawsze najlepszy ruch na zadanej głębokości.' };
   }
-  if (level >= engineEloMin && hasLimit) {
+  if (level > HUMAN_MAX && level >= engineEloMin && hasLimit) {
     const movetime = Math.round(250 + ((level - 1400) / 1400) * 900);
     return {
       level, method: 'uci-limit', ...zero, movetime,
-      description: `Natywne ograniczenie siły Stockfisha: UCI_LimitStrength=true, UCI_Elo=${level}, czas ${movetime} ms na ruch.`,
+      description: `Natywne ograniczenie siły Stockfisha: UCI_LimitStrength=true, UCI_Elo=${uciEloFor(level)}, czas ${movetime} ms na ruch.`,
     };
   }
   const p = HUMAN[level];
@@ -63,7 +70,7 @@ export function eloProfile(level: EloLevel, engineEloMin = 1320, hasLimit = true
   return {
     level, method: 'human-model', ...p,
     description: `Model człowieka: patrzy tylko jeden ruch do przodu, nie widzi dalekich ataków ani kombinacji. ` +
-      `Zauważa możliwe bicie w ${pct(p.noticeCapture)}% przypadków, sprawdza, czy pole jest bezpieczne, w ${pct(p.checkSafety)}%, ` +
+      `Zauważa darmową figurę w ${pct(p.seeFree)}% przypadków (z daleka w ${pct(p.seeFree * p.farVision)}%), sprawdza, czy pole jest bezpieczne, w ${pct(p.checkSafety)}%, ` +
       `widzi atak na swoją figurę w ${pct(p.seeThreats)}%, mata w 1 w ${pct(p.seeMate)}%.` +
       (p.thinkChance ? ` W ${pct(p.thinkChance)}% ruchów liczy płytko (Stockfish, głębokość ${p.depth}).` : ' Nie używa Stockfisha do wyboru ruchu.') +
       ' Nie zna teorii debiutów – gra nawykami.',
@@ -102,7 +109,8 @@ export function habitScore(fen: string, uci: string): number {
 interface MoveFeat {
   uci: string;
   capVal: number; // wartość zbijanej figury
-  capObvious: number; // 1 = łatwe do zauważenia, mniej = daleki ruch gońca/wieży/hetmana
+  free: boolean; // bicie za darmo: figura niebroniona albo droższa od bijącej
+  far: boolean; // daleki ruch gońca/wieży/hetmana – trudniej zauważyć
   unsafe: number; // ile traci ruszona figura, jeśli pole jest atakowane (1 ruch do przodu)
   hangingAfter: number; // suma wartości własnych figur, które po ruchu dalej wiszą
   hangingNow: number;
@@ -137,7 +145,8 @@ function features(fen: string): MoveFeat[] {
     return {
       uci: m.from + m.to + (m.promotion ?? ''),
       capVal: m.captured ? VALUE[m.captured] : 0,
-      capObvious: ['b', 'r', 'q'].includes(m.piece) && dist >= 3 ? 0.55 : 1,
+      free: !!m.captured && VALUE[m.captured] > unsafe,
+      far: ['b', 'r', 'q'].includes(m.piece) && dist >= 3,
       unsafe, hangingAfter, hangingNow: hangNow,
       mates: c.isCheckmate(), checks: c.inCheck(),
       promo: m.promotion ? VALUE[m.promotion] - 1 : 0,
@@ -146,16 +155,19 @@ function features(fen: string): MoveFeat[] {
   });
 }
 
-interface Glance { safety: boolean; threats: boolean; mate: boolean }
+interface Glance { safety: boolean; threats: boolean; mate: boolean; missedFree: number }
 
 /** Jeden "rzut oka": losuje, co gracz w tym ruchu sprawdził, i zwraca indeks wybranego ruchu. */
 function glance(f: MoveFeat[], p: EloProfile, early: boolean): { idx: number; g: Glance } {
-  const g: Glance = { safety: Math.random() < p.checkSafety, threats: Math.random() < p.seeThreats, mate: Math.random() < p.seeMate };
+  const g: Glance = { safety: Math.random() < p.checkSafety, threats: Math.random() < p.seeThreats, mate: Math.random() < p.seeMate, missedFree: 0 };
   const hw = early ? 1.6 : p.habits;
   let best = -Infinity, idx = 0;
   f.forEach((m, i) => {
     let v = m.habit * 60 * hw + m.promo * 100 + (m.checks ? 25 : 0);
-    if (m.capVal && Math.random() < p.noticeCapture * m.capObvious) v += m.capVal * 100;
+    if (m.capVal) {
+      if (Math.random() < (m.free ? p.seeFree : p.noticeCapture) * (m.far ? p.farVision : 1)) v += m.capVal * 100;
+      else if (m.free) g.missedFree = Math.max(g.missedFree, m.capVal - m.unsafe);
+    }
     if (g.mate && m.mates) v += 5000;
     if (g.safety) v -= m.unsafe * 100;
     if (g.threats) v -= m.hangingAfter * 100;
@@ -204,7 +216,7 @@ export async function chooseEloMove(engine: UciEngine, fen: string, level: EloLe
     const search = await engine.search(
       profile.method === 'full'
         ? { fen, depth: fullDepth, multipv: 1, signal }
-        : { fen, movetime: profile.movetime, multipv: 1, limitElo: level as number, signal },
+        : { fen, movetime: profile.movetime, multipv: 1, limitElo: uciEloFor(level as number), signal },
     );
     if (search.aborted || !search.bestmove) return null;
     return { fen, level, uci: search.bestmove, san: uciToSan(fen, search.bestmove), profile, candidates: [], roll: 'engine', missed: [], search };
@@ -246,6 +258,7 @@ export async function chooseEloMove(engine: UciEngine, fen: string, level: EloLe
     roll = feats[idx].mates && r.g.mate ? 'mate' : 'glance';
     if (!r.g.safety && feats[idx].unsafe > 0) missed.push('nie sprawdził, czy pole jest bezpieczne');
     if (!r.g.threats && feats[idx].hangingAfter > 0) missed.push('nie zauważył ataku na swoją figurę');
+    if (r.g.missedFree >= 3 && feats[idx].capVal - feats[idx].unsafe < r.g.missedFree) missed.push('nie zauważył darmowej figury');
     if (!r.g.mate && feats.some((m) => m.mates)) missed.push('nie zauważył mata w 1');
   }
   const bestCp = cpOf.size ? Math.max(...cpOf.values()) : null;

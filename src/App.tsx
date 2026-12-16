@@ -564,7 +564,7 @@ export default function App() {
                 <input type="range" min={0} max={ELO_LEVELS.length - 1} value={eloIdx} onChange={(e) => setEloIdx(+e.target.value)} className="w-full" />
                 <div className="mt-1 flex justify-between text-[9.5px] text-zinc-500">{ELO_LEVELS.map((l) => <span key={String(l)}>{l === 'MAX' ? 'MAX' : +l >= 1000 ? `${+l / 1000}k`.replace('.', ',') : l}</span>)}</div>
                 <p className="mt-1.5 text-[11px] leading-4 text-zinc-500">
-                  {profile.method === 'human-model' ? '🧪 Symulacja człowieka: patrzy 1 ruch do przodu i często coś przeocza. ' : profile.method === 'uci-limit' ? '⚙ Prawdziwe ograniczenie siły silnika (UCI_Elo). ' : '🚀 Pełna siła silnika. '}
+                  {profile.method === 'human-model' ? (profile.thinkChance < 0.3 ? '🧪 Symulacja człowieka: patrzy 1 ruch do przodu i często coś przeocza. ' : '🧪 Symulacja człowieka: bierze darmowe figury i trochę liczy, ale dalsze kombinacje przeocza. ') : profile.method === 'uci-limit' ? '⚙ Prawdziwe ograniczenie siły silnika (UCI_Elo). ' : '🚀 Pełna siła silnika. '}
                   Wpływa na tryb ELO i na bota.
                 </p>
               </div>
@@ -628,8 +628,8 @@ export default function App() {
 
           <Card title="Co jest prawdziwą analizą, a co symulacją?">
             <ul className="flex flex-col gap-1.5 text-xs leading-5 text-zinc-400">
-              <li><b className="text-lime-400">Silnik (prawdziwa analiza):</b> ocena w centypionach, najlepszy ruch, warianty MultiPV, głębokość, liczba pozycji, przewidywana kontynuacja, groźba przeciwnika, klasyfikacja ruchów (spadek szans wygranej liczony z ocen Stockfisha), poziomy 1400–2800 (UCI_Elo) i MAX.</li>
-              <li><b className="text-violet-300">Symulacja:</b> poziomy 400–1200 – Stockfish nie gra słabiej niż ~{engines.bot.eloMin} ELO, więc model człowieka patrzy tylko jeden ruch do przodu „na oko” – nie widzi dalekich ataków ani kombinacji, często nie sprawdza, czy pole jest bezpieczne, przeocza bicia i ataki na swoje figury, a debiut gra nawykami. Poziomy 400–600 w ogóle nie używają Stockfisha do wyboru ruchu. Liczby ELO poniżej 1400 to przybliżenie, nie skalibrowany ranking.</li>
+              <li><b className="text-lime-400">Silnik (prawdziwa analiza):</b> ocena w centypionach, najlepszy ruch, warianty MultiPV, głębokość, liczba pozycji, przewidywana kontynuacja, groźba przeciwnika, klasyfikacja ruchów (spadek szans wygranej liczony z ocen Stockfisha), poziomy 1800–2800 (UCI_Elo) i MAX.</li>
+              <li><b className="text-violet-300">Symulacja:</b> poziomy 400–1600 – Stockfish nie gra słabiej niż ~{engines.bot.eloMin} ELO, a tuż powyżej też myli się nieludzko, więc gra model człowieka. Część ruchów wybiera „na oko”, patrząc jeden ruch do przodu, a część płytkim liczeniem Stockfisha. Im niższy poziom, tym częściej przeocza darmowe figury i ataki na swoje. Poziom 400 w ogóle nie używa Stockfisha do wyboru ruchu. Debiut gra nawykami. Liczby ELO to przybliżenie, nie skalibrowany ranking.</li>
               <li><b className="text-yellow-300">Heurystyki:</b> nazwy motywów taktycznych, cechy pozycyjne, plan strategiczny i słowne uzasadnienia są wyprowadzane regułami z ustawienia figur i wariantów silnika. „Pewność” to szacunek z głębokości, stabilności ruchu i przewagi nad 2. wariantem.</li>
             </ul>
           </Card>
