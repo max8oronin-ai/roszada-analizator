@@ -95,7 +95,7 @@ export default function App() {
   const [moves, setMoves] = useState<HistMove[]>(() => load('moves', []));
   const [cursor, setCursor] = useState<number>(() => load('cursor', 0));
   const [mode, setMode] = useState<Mode>(() => load('mode', 'full'));
-  const [eloIdx, setEloIdx] = useState<number>(() => load('eloIdx', ELO_LEVELS.length - 1));
+  const [eloIdx, setEloIdx] = useState<number>(() => load('poziom', 0));
   const [depth, setDepth] = useState<number>(() => load('depth', 18));
   const [multipv, setMultipv] = useState<number>(() => load('multipv', 3));
   const [orientation, setOrientation] = useState<'white' | 'black'>('white');
@@ -128,7 +128,7 @@ export default function App() {
 
   useEffect(() => { engines.analysis.ready.then(() => { setReady(true); setEngineName(engines.analysis.name); }); }, [engines]);
   useEffect(() => { save('startFen', startFen); save('moves', moves); save('cursor', safeCursor); }, [startFen, moves, safeCursor]);
-  useEffect(() => { save('mode', mode); save('eloIdx', eloIdx); save('depth', depth); save('multipv', multipv); }, [mode, eloIdx, depth, multipv]);
+  useEffect(() => { save('mode', mode); save('poziom', eloIdx); save('depth', depth); save('multipv', multipv); }, [mode, eloIdx, depth, multipv]);
   useEffect(() => { save('log', log.slice(0, 200)); }, [log]);
   useEffect(() => { if (notice) { const t = setTimeout(() => setNotice(null), 3500); return () => clearTimeout(t); } }, [notice]);
 
@@ -522,15 +522,22 @@ export default function App() {
           )}
 
           {!edit && (
-            <Card title="Graj z botem (ELO)" className="w-full max-w-[720px]">
+            <Card title="Graj z botem" className="w-full max-w-[720px]">
+              <p className="mb-1.5 text-xs text-zinc-400">1. Wybierz, jak mocny ma być bot:</p>
+              <div className="mb-3 flex flex-wrap gap-1.5">
+                {ELO_LEVELS.map((l, i) => <Btn key={String(l)} active={eloIdx === i} onClick={() => setEloIdx(i)}>{levelLabel(l)}</Btn>)}
+              </div>
+              <p className="mb-1.5 text-xs text-zinc-400">2. Wybierz swój kolor:</p>
               <div className="flex flex-wrap items-center gap-1.5">
-                <Btn active={botSide === 'none'} onClick={() => setBotSide('none')}>Analiza (bez bota)</Btn>
-                <Btn active={botSide === 'b'} onClick={() => { setBotSide('b'); setOrientation('white'); }}>Bot gra czarnymi</Btn>
-                <Btn active={botSide === 'w'} onClick={() => { setBotSide('w'); setOrientation('black'); }}>Bot gra białymi</Btn>
+                <Btn active={botSide === 'none'} onClick={() => { setBotSide('none'); setShowArrows(true); }}>Bez bota (analiza)</Btn>
+                <Btn active={botSide === 'b'} onClick={() => { setBotSide('b'); setOrientation('white'); setShowArrows(false); }}>Gram białymi</Btn>
+                <Btn active={botSide === 'w'} onClick={() => { setBotSide('w'); setOrientation('black'); setShowArrows(false); }}>Gram czarnymi</Btn>
               </div>
               <p className="mt-2 text-xs text-zinc-400">
-                Bot gra na poziomie <b className="text-zinc-200">{levelLabel(level)}</b> {botTurn && <span className="text-sky-300">– myśli…</span>}
+                {botSide === 'none' ? 'Bot wyłączony. Wybrany poziom:' : 'Bot gra na poziomie'} <b className="text-zinc-200">{levelLabel(level)}</b> {botTurn && <span className="text-sky-300">– myśli…</span>}
+                {botSide !== 'none' && 'Strzałki z podpowiedziami są wyłączone.'}
               </p>
+              <p className="mt-1 text-xs text-zinc-500">Tryby (Best Move, Tactical…) to tylko podpowiedzi dla Ciebie. Nie zmieniają siły bota.</p>
             </Card>
           )}
         </section>
