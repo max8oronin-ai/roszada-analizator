@@ -99,7 +99,7 @@ export default function App() {
   const [eloIdx, setEloIdx] = useState<number>(() => Math.max(0, ELO_LEVELS.indexOf(load<EloLevel>('poziomElo', 400))));
   const [depth, setDepth] = useState<number>(() => load('depth', 18));
   const [multipv, setMultipv] = useState<number>(() => load('multipv', 3));
-  const [orientation, setOrientation] = useState<'white' | 'black'>(() => (load('botSide', 'none') === 'w' ? 'black' : 'white'));
+  const [orientation, setOrientation] = useState<'white' | 'black'>(() => (load<string>('botSide', 'none') === 'w' ? 'black' : 'white'));
   const [botSide, setBotSide] = useState<'none' | Color>(() => load('botSide', 'none'));
   const [game, setGame] = useState<BotGame | null>(() => load('game', null));
   const [records, setRecords] = useState<GameRecord[]>(() => load('partie', []));
