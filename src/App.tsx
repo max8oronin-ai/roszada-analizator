@@ -6,7 +6,8 @@ import { attackers, gridFromFen, kingSq, nullMoveFen, other, sideToMove, uciToSa
 import { chooseEloMove, ELO_LEVELS, eloProfile, levelLabel, type EloChoice, type EloLevel } from './lib/elo';
 import { CLASS_INFO, classifyMove, formatScore, GAME_OVER_CP, type MoveVerdict } from './lib/score';
 import { moveMotifs } from './lib/tactics';
-import { AnalysisPanel, MODES, type HistMove, type Mode } from './components/AnalysisPanel';
+import { accuracyOf, AnalysisPanel, MODES, type HistMove, type Mode } from './components/AnalysisPanel';
+import { counts, estimateRating, exportGames, resultText, type BotGame, type GameRecord, type Result } from './lib/games';
 import { Btn, Card, EvalBar, ScoreBadge } from './components/ui';
 
 const REVIEW_DEPTH = 12;
@@ -98,8 +99,10 @@ export default function App() {
   const [eloIdx, setEloIdx] = useState<number>(() => Math.max(0, ELO_LEVELS.indexOf(load<EloLevel>('poziomElo', 400))));
   const [depth, setDepth] = useState<number>(() => load('depth', 18));
   const [multipv, setMultipv] = useState<number>(() => load('multipv', 3));
-  const [orientation, setOrientation] = useState<'white' | 'black'>('white');
-  const [botSide, setBotSide] = useState<'none' | Color>('none');
+  const [orientation, setOrientation] = useState<'white' | 'black'>(() => (load('botSide', 'none') === 'w' ? 'black' : 'white'));
+  const [botSide, setBotSide] = useState<'none' | Color>(() => load('botSide', 'none'));
+  const [game, setGame] = useState<BotGame | null>(() => load('game', null));
+  const [records, setRecords] = useState<GameRecord[]>(() => load('partie', []));
   const [analysisOn, setAnalysisOn] = useState(true);
   const [showArrows, setShowArrows] = useState(true);
 
@@ -125,10 +128,14 @@ export default function App() {
   const terminal = useMemo(() => terminalInfo(fen), [fen]);
   const chess = useMemo(() => new Chess(fen), [fen]);
   const turn = chess.turn();
+  // Gra z botem bez podpowiedzi: do końca partii nie pokazujemy żadnych ocen.
+  const playing = !!game && !game.done && botSide !== 'none';
+  const hidden = playing && !game.hints;
 
   useEffect(() => { engines.analysis.ready.then(() => { setReady(true); setEngineName(engines.analysis.name); }); }, [engines]);
   useEffect(() => { save('startFen', startFen); save('moves', moves); save('cursor', safeCursor); }, [startFen, moves, safeCursor]);
   useEffect(() => { save('mode', mode); save('poziomElo', ELO_LEVELS[eloIdx]); save('depth', depth); save('multipv', multipv); }, [mode, eloIdx, depth, multipv]);
+  useEffect(() => { save('botSide', botSide); save('game', game); save('partie', records); }, [botSide, game, records]);
   useEffect(() => { save('log', log.slice(0, 200)); }, [log]);
   useEffect(() => { if (notice) { const t = setTimeout(() => setNotice(null), 3500); return () => clearTimeout(t); } }, [notice]);
 
@@ -148,7 +155,7 @@ export default function App() {
 
   // ── Analiza na żywo (pełna siła Stockfisha, MultiPV) ─────────────────────────────
   useEffect(() => {
-    if (!ready || edit || !analysisOn) return;
+    if (!ready || edit || !analysisOn || hidden) return;
     if (terminal) { setLive(terminal.info); setThreat(null); return; }
     const mpv = mode === 'full' ? Math.max(multipv, 3) : multipv;
     const legal = new Chess(fen).moves().length;
@@ -178,7 +185,7 @@ export default function App() {
       }
     })();
     return () => ac.abort();
-  }, [fen, depth, multipv, mode, ready, edit, analysisOn]); // eslint-disable-line
+  }, [fen, depth, multipv, mode, ready, edit, analysisOn, hidden]); // eslint-disable-line
 
   // ── Przegląd partii w tle (klasyfikacja każdego ruchu) ───────────────────────────
   const reviewFens = useMemo(() => [startFen, ...moves.map((m) => m.fenAfter)], [startFen, moves]);
@@ -224,6 +231,7 @@ export default function App() {
     const hm: HistMove = { san: mv.san, uci: from + to + (mv.promotion ?? ''), from, to, color: mv.color, fenBefore: fen, fenAfter: c.fen(), by };
     setSelected(null);
     if (safeCursor < moves.length && moves[safeCursor].uci === hm.uci) { setCursor(safeCursor + 1); return true; }
+    if (safeCursor < moves.length && by === 'user') setGame((g) => (g && !g.done ? { ...g, undo: g.undo + 1 } : g));
     setMoves([...moves.slice(0, safeCursor), hm]);
     setCursor(safeCursor + 1);
     return true;
@@ -248,10 +256,10 @@ export default function App() {
   }, [fen, moves, safeCursor, playMove]);
 
   // ── Bot / rekomendacja ELO ────────────────────────────────────────────────────
-  const botTurn = botSide === turn && safeCursor === moves.length && !edit && !terminal;
+  const botTurn = botSide === turn && safeCursor === moves.length && !edit && !terminal && !game?.done;
   useEffect(() => {
     if (!ready) return;
-    const showElo = mode === 'elo' && !edit && !terminal;
+    const showElo = mode === 'elo' && !edit && !terminal && !hidden;
     if (!botTurn && !showElo) return;
     const ac = new AbortController();
     (async () => {
@@ -265,7 +273,49 @@ export default function App() {
       }
     })();
     return () => ac.abort();
-  }, [fen, botTurn, mode, level, ready, edit, reroll]); // eslint-disable-line
+  }, [fen, botTurn, mode, level, ready, edit, reroll, hidden]); // eslint-disable-line
+
+  // ── Partia z botem: start, koniec, zapis wyniku ───────────────────────────────────
+  const newGame = (user: Color, clean: boolean) => setGame({ id: Date.now(), level, user, clean, hints: false, undo: 0, done: null });
+  const resetBoard = () => { setStartFen(DEFAULT_POSITION); setMoves([]); setCursor(0); setSelected(null); };
+  const startBot = (user: Color) => {
+    const over = !!terminal || !!game?.done;
+    if (over) resetBoard();
+    setBotSide(other(user));
+    setOrientation(user === 'w' ? 'white' : 'black');
+    newGame(user, over || (moves.length === 0 && startFen === DEFAULT_POSITION));
+  };
+  const stopBot = () => { setBotSide('none'); setGame(null); };
+  const pickLevel = (i: number) => {
+    setEloIdx(i);
+    setGame((g) => (g && !g.done && ELO_LEVELS[i] !== g.level ? { ...g, level: ELO_LEVELS[i], clean: g.clean && moves.length < 2 } : g));
+  };
+  const finish = useCallback((res: Result, why: string) => {
+    if (!game || game.done) return;
+    setGame({ ...game, done: { res, why } });
+    setShowArrows(true);
+    const rec: GameRecord = { id: game.id, level: game.level, user: game.user, res, why, clean: game.clean, hints: game.hints, undo: game.undo, san: moves.map((m) => m.san) };
+    setRecords((l) => [rec, ...l.filter((x) => x.id !== rec.id)].slice(0, 300));
+  }, [game, moves]);
+  useEffect(() => {
+    if (!playing || !moves.length || safeCursor !== moves.length) return;
+    if (terminal) {
+      const c = new Chess(fen);
+      if (c.isCheckmate()) finish(c.turn() === game!.user ? 0 : 1, 'mat');
+      else finish(0.5, terminal.text.toLowerCase());
+      return;
+    }
+    const key = (f: string) => f.split(' ').slice(0, 4).join(' ');
+    if ([startFen, ...moves.map((m) => m.fenAfter)].filter((f) => key(f) === key(fen)).length >= 3) finish(0.5, 'trzykrotne powtórzenie');
+  }, [playing, fen, terminal, moves, safeCursor, startFen, finish, game]);
+  // dokładność obu stron – gdy przegląd w tle skończy ostatnią zakończoną partię
+  useEffect(() => {
+    if (!game?.done || reviewProgress.done < reviewProgress.total) return;
+    const rec = records.find((x) => x.id === game.id);
+    if (!rec || rec.accUser !== undefined || rec.san.length !== moves.length) return;
+    const acc = (c: Color) => accuracyOf(moves.flatMap((m, i) => (m.color === c && verdicts[i] ? [verdicts[i]!.winDrop] : [])));
+    setRecords((l) => l.map((x) => (x.id === rec.id ? { ...x, accUser: acc(rec.user), accBot: acc(other(rec.user)) } : x)));
+  }, [game, reviewProgress, records, moves, verdicts]);
 
   // ── Klawiatura ────────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -285,6 +335,7 @@ export default function App() {
   const loadFen = (f: string) => {
     const err = checkFen(f.trim());
     if (err) { setNotice('Błąd FEN: ' + err); return false; }
+    stopBot();
     setStartFen(new Chess(f.trim()).fen());
     setMoves([]);
     setCursor(0);
@@ -297,6 +348,7 @@ export default function App() {
       c.loadPgn(pgn.trim());
       const hist = c.history({ verbose: true });
       const first = hist[0]?.before ?? c.fen();
+      stopBot();
       setStartFen(first);
       setMoves(hist.map((m) => ({ san: m.san, uci: m.from + m.to + (m.promotion ?? ''), from: m.from, to: m.to, color: m.color, fenBefore: m.before, fenAfter: m.after, by: 'user' as const })));
       setCursor(hist.length);
@@ -354,11 +406,12 @@ export default function App() {
   };
 
   const lastMove = safeCursor > 0 ? moves[safeCursor - 1] : null;
-  const lastVerdict = safeCursor > 0 ? verdicts[safeCursor - 1] : null;
+  const shownVerdicts = hidden ? verdicts.map(() => null) : verdicts;
+  const lastVerdict = safeCursor > 0 ? shownVerdicts[safeCursor - 1] : null;
   const liveNow = live && live.fen === fen ? live : null;
 
   const arrows = useMemo(() => {
-    if (edit || !showArrows) return [];
+    if (edit || !showArrows || hidden) return [];
     const out: { startSquare: string; endSquare: string; color: string }[] = [];
     const lines = liveNow?.lines ?? [];
     const greens = ['rgba(21, 160, 60, 0.9)', 'rgba(21, 160, 60, 0.5)', 'rgba(21, 160, 60, 0.32)', 'rgba(21,160,60,0.25)', 'rgba(21,160,60,0.2)'];
@@ -377,7 +430,7 @@ export default function App() {
     }
     const seen = new Set<string>();
     return out.filter((a) => { const k = a.startSquare + a.endSquare; if (seen.has(k) || a.startSquare === a.endSquare) return false; seen.add(k); return true; });
-  }, [liveNow, mode, eloChoice, threat, lastMove, lastVerdict, edit, showArrows, fen, level]);
+  }, [liveNow, mode, eloChoice, threat, lastMove, lastVerdict, edit, showArrows, fen, level, hidden]);
 
   const squareStyles = useMemo(() => {
     const s: Record<string, CSSProperties> = {};
@@ -404,7 +457,7 @@ export default function App() {
 
   const badge = lastMove && lastVerdict ? { sq: lastMove.to, ...CLASS_INFO[lastVerdict.cls] } : null;
   const position = edit ? Object.fromEntries(Object.entries(edit.pos).map(([k, v]) => [k, { pieceType: v }])) : fen;
-  const topScore = edit ? null : (liveNow?.lines[0]?.score ?? cache[fen]?.lines[0]?.score ?? null);
+  const topScore = edit || hidden ? null : (liveNow?.lines[0]?.score ?? cache[fen]?.lines[0]?.score ?? null);
   const profile = eloProfile(level);
 
   return (
@@ -478,9 +531,9 @@ export default function App() {
               <Btn onClick={() => setCursor(safeCursor + 1)} disabled={safeCursor >= moves.length} title="Ponów (→)">Ponów ▶</Btn>
               <Btn onClick={() => setCursor(moves.length)} disabled={safeCursor >= moves.length} title="Koniec (End)">⏭</Btn>
               <Btn onClick={() => setOrientation(orientation === 'white' ? 'black' : 'white')} title="Obróć szachownicę (F)">⇅ Obróć</Btn>
-              <Btn onClick={() => setShowArrows(!showArrows)} active={showArrows} title="Strzałki silnika">➚ Strzałki</Btn>
+              <Btn onClick={() => setShowArrows(!showArrows)} active={showArrows && !hidden} disabled={hidden} title="Strzałki silnika">➚ Strzałki</Btn>
               <Btn onClick={() => setEdit({ pos: editPosFromFen(fen), turn, castle: fen.split(' ')[2], tool: 'wQ' })} title="Ustaw dowolną pozycję">✎ Edytor</Btn>
-              <Btn onClick={() => { setStartFen(DEFAULT_POSITION); setMoves([]); setCursor(0); }} title="Nowa partia">＋ Nowa</Btn>
+              <Btn onClick={() => { resetBoard(); if (botSide !== 'none') newGame(other(botSide), true); }} title="Nowa partia">＋ Nowa</Btn>
             </div>
           ) : (
             <Card title="Edytor pozycji" className="w-full max-w-[720px]">
@@ -525,26 +578,36 @@ export default function App() {
             <Card title="Graj z botem" className="w-full max-w-[720px]">
               <p className="mb-1.5 text-xs text-zinc-400">1. Wybierz, jak mocny ma być bot:</p>
               <div className="mb-3 grid grid-cols-5 gap-1.5 sm:grid-cols-9">
-                {ELO_LEVELS.map((l, i) => <Btn key={String(l)} className="!px-1 !py-1.5 text-sm" active={eloIdx === i} onClick={() => setEloIdx(i)}>{levelLabel(l)}</Btn>)}
+                {ELO_LEVELS.map((l, i) => <Btn key={String(l)} className="!px-1 !py-1.5 text-sm" active={eloIdx === i} onClick={() => pickLevel(i)}>{levelLabel(l)}</Btn>)}
               </div>
               <p className="mb-1.5 text-xs text-zinc-400">2. Wybierz swój kolor:</p>
               <div className="flex flex-wrap items-center gap-1.5">
-                <Btn active={botSide === 'none'} onClick={() => { setBotSide('none'); setShowArrows(true); }}>Bez bota (analiza)</Btn>
-                <Btn active={botSide === 'b'} onClick={() => { setBotSide('b'); setOrientation('white'); setShowArrows(false); }}>Gram białymi</Btn>
-                <Btn active={botSide === 'w'} onClick={() => { setBotSide('w'); setOrientation('black'); setShowArrows(false); }}>Gram czarnymi</Btn>
+                <Btn active={botSide === 'none'} onClick={() => { stopBot(); setShowArrows(true); }}>Bez bota (analiza)</Btn>
+                <Btn active={botSide === 'b'} onClick={() => startBot('w')}>Gram białymi</Btn>
+                <Btn active={botSide === 'w'} onClick={() => startBot('b')}>Gram czarnymi</Btn>
               </div>
               <p className="mt-2 text-xs text-zinc-400">
                 {botSide === 'none' ? 'Bot wyłączony. Wybrany poziom:' : 'Bot gra na poziomie'} <b className="text-zinc-200">{levelLabel(level)}</b> {botTurn && <span className="text-sky-300">– myśli…</span>}
-                {botSide !== 'none' && ' · Strzałki z podpowiedziami są wyłączone.'}
               </p>
-              <p className="mt-1 text-xs text-zinc-500">Tryby (Best Move, Tactical…) to tylko podpowiedzi dla Ciebie. Nie zmieniają siły bota.</p>
+              {playing && (
+                <div className="mt-3 rounded-lg bg-black/20 p-3 text-sm">
+                  <p className="text-zinc-300">{hidden ? 'Podpowiedzi są ukryte. Oceny, błędy i najlepsze ruchy zobaczysz po partii.' : 'Podpowiedzi są włączone, więc ta partia nie liczy się do wyniku.'}</p>
+                  {hidden && game.undo > 0 && <p className="mt-1 text-xs text-yellow-300">Cofnięty ruch: ta partia nie liczy się do wyniku.</p>}
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {hidden && <Btn onClick={() => { setGame({ ...game, hints: true }); setShowArrows(true); }}>Pokaż podpowiedzi</Btn>}
+                    <Btn onClick={() => finish(0, 'poddana')} disabled={moves.length < 2}>Poddaję się</Btn>
+                  </div>
+                </div>
+              )}
+              {game?.done && <GameEnd game={game} rec={records.find((x) => x.id === game.id)} onAgain={() => { resetBoard(); newGame(game.user, true); }} onSwap={() => startBot(other(game.user))} />}
             </Card>
           )}
+          {!edit && records.length > 0 && <ResultsCard records={records} onCopy={() => { navigator.clipboard?.writeText(exportGames(records)); setNotice('Wyniki i ruchy partii skopiowane'); }} />}
         </section>
 
         {/* ── Panel ── */}
         <aside className="flex min-w-0 flex-col gap-3">
-          <div className="grid grid-cols-3 gap-1.5">
+          {!hidden && <div className="grid grid-cols-3 gap-1.5">
             {MODES.map((m) => (
               <button key={m.id} onClick={() => setMode(m.id)} title={m.hint}
                 className={`rounded-lg px-2 py-2 text-left transition ${mode === m.id ? 'bg-[#81b64c] text-white shadow-[0_3px_0_#45753c]' : 'bg-[#262421] text-zinc-300 hover:bg-[#33312d]'}`}>
@@ -552,16 +615,16 @@ export default function App() {
                 <div className={`hidden text-[10.5px] leading-tight sm:block ${mode === m.id ? 'text-white/80' : 'text-zinc-500'}`}>{m.hint}</div>
               </button>
             ))}
-          </div>
+          </div>}
 
-          <Card title="Ustawienia" right={<label className="flex items-center gap-1.5 normal-case text-xs font-normal"><input type="checkbox" checked={analysisOn} onChange={(e) => setAnalysisOn(e.target.checked)} />analiza na żywo</label>}>
+          {!hidden && <Card title="Ustawienia" right={<label className="flex items-center gap-1.5 normal-case text-xs font-normal"><input type="checkbox" checked={analysisOn} onChange={(e) => setAnalysisOn(e.target.checked)} />analiza na żywo</label>}>
             <div className="flex flex-col gap-3 text-sm">
               <div>
                 <div className="mb-1 flex justify-between">
                   <span className="text-zinc-400">Poziom ELO</span>
                   <b className="text-white">{levelLabel(level)}{level !== 'MAX' ? ' ELO' : ''}</b>
                 </div>
-                <input type="range" min={0} max={ELO_LEVELS.length - 1} value={eloIdx} onChange={(e) => setEloIdx(+e.target.value)} className="w-full" />
+                <input type="range" min={0} max={ELO_LEVELS.length - 1} value={eloIdx} onChange={(e) => pickLevel(+e.target.value)} className="w-full" />
                 <div className="mt-1 flex justify-between text-[9.5px] text-zinc-500">{['400', '800', '1200', '1600', '2000', '2400', 'MAX'].map((l) => <span key={l}>{l}</span>)}</div>
                 <p className="mt-1.5 text-[11px] leading-4 text-zinc-500">
                   {profile.method === 'human-model' ? `🧪 Bot dopasowany do prawdziwych graczy ~${level} z Chess.com. ` : '🚀 Pełna siła silnika. '}
@@ -579,17 +642,17 @@ export default function App() {
                 </label>
               </div>
             </div>
-          </Card>
+          </Card>}
 
-          <AnalysisPanel
+          {!hidden && <AnalysisPanel
             mode={mode} fen={fen} live={liveNow} threat={threat} targetDepth={depth} engineName={engineName}
             terminal={terminal?.text ?? null} eloLevel={level} eloChoice={eloChoice} onReroll={() => setReroll((r) => r + 1)}
             moves={moves} cursor={safeCursor} verdicts={verdicts} cache={cache} reviewProgress={reviewProgress}
             onPlayLine={playLine} onJump={setCursor}
-          />
+          />}
 
-          <Card title="Historia ruchów" right={<span className="text-xs normal-case text-zinc-500">przegląd: {reviewProgress.done}/{reviewProgress.total}</span>}>
-            <MoveList moves={moves} verdicts={verdicts} cursor={safeCursor} onJump={setCursor} startFen={startFen} />
+          <Card title="Historia ruchów" right={!hidden && <span className="text-xs normal-case text-zinc-500">przegląd: {reviewProgress.done}/{reviewProgress.total}</span>}>
+            <MoveList moves={moves} verdicts={shownVerdicts} cursor={safeCursor} onJump={setCursor} startFen={startFen} />
           </Card>
 
           <Card title="FEN i PGN">
@@ -609,7 +672,7 @@ export default function App() {
             </div>
           </Card>
 
-          <Card title="Historia analiz" right={log.length > 0 && <button className="text-xs normal-case text-zinc-500 hover:text-zinc-300" onClick={() => setLog([])}>wyczyść</button>}>
+          {!hidden && <Card title="Historia analiz" right={log.length > 0 && <button className="text-xs normal-case text-zinc-500 hover:text-zinc-300" onClick={() => setLog([])}>wyczyść</button>}>
             {!log.length ? <p className="text-sm text-zinc-500">Każda zakończona analiza trafia tutaj.</p> : (
               <div className="scroll-thin flex max-h-64 flex-col gap-0.5 overflow-y-auto pr-1">
                 {log.map((e) => (
@@ -624,12 +687,12 @@ export default function App() {
                 ))}
               </div>
             )}
-          </Card>
+          </Card>}
 
           <Card title="Co jest prawdziwą analizą, a co symulacją?">
             <ul className="flex flex-col gap-1.5 text-xs leading-5 text-zinc-400">
               <li><b className="text-lime-400">Silnik (prawdziwa analiza):</b> ocena w centypionach, najlepszy ruch, warianty MultiPV, głębokość, liczba pozycji, przewidywana kontynuacja, groźba przeciwnika, klasyfikacja ruchów (spadek szans wygranej liczony z ocen Stockfisha) i poziom MAX.</li>
-              <li><b className="text-violet-300">Symulacja:</b> poziomy 400–2800, co 100 punktów. Każdy bot powstał z prawdziwych partii ludzi z tym ratingiem na Chess.com (jak często robią małe i duże błędy, biorą darmowe figury, widzą maty w 1), a potem został wzmocniony, bo z samymi ludzkimi błędami przegrywał z prawdziwym graczem. Część ruchów wybiera „na oko”, resztę płytkim liczeniem Stockfisha z losowym rozrzutem. To odtworzenie statystyk błędów, nie stylu konkretnej osoby, więc siła może się trochę różnić od prawdziwego rankingu.</li>
+              <li><b className="text-violet-300">Symulacja:</b> poziomy 400–2800, co 100 punktów. Każdy bot powstał z prawdziwych partii ludzi z tym ratingiem na Chess.com (jak często robią małe i duże błędy, biorą darmowe figury, widzą maty w 1), a potem został wzmocniony, po wygranych prawdziwego gracza (w partiach, w których ekran jeszcze podpowiadał, więc to wstępna korekta). Część ruchów wybiera „na oko”, resztę płytkim liczeniem Stockfisha z losowym rozrzutem. To odtworzenie statystyk błędów, nie stylu konkretnej osoby, więc siła może się trochę różnić od prawdziwego rankingu.</li>
               <li><b className="text-yellow-300">Heurystyki:</b> nazwy motywów taktycznych, cechy pozycyjne, plan strategiczny i słowne uzasadnienia są wyprowadzane regułami z ustawienia figur i wariantów silnika. „Pewność” to szacunek z głębokości, stabilności ruchu i przewagi nad 2. wariantem.</li>
             </ul>
           </Card>
@@ -637,6 +700,47 @@ export default function App() {
       </main>
       {notice && <div className="fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-lg bg-[#3a3835] px-4 py-2 text-sm shadow-xl fade-in">{notice}</div>}
     </div>
+  );
+}
+
+function GameEnd({ game, rec, onAgain, onSwap }: { game: BotGame; rec?: GameRecord; onAgain: () => void; onSwap: () => void }) {
+  const d = game.done!;
+  const color = d.res === 1 ? 'text-lime-400' : d.res === 0 ? 'text-red-400' : 'text-zinc-200';
+  return (
+    <div className="mt-3 rounded-lg bg-black/20 p-3 text-sm fade-in">
+      <div className={`text-lg font-bold ${color}`}>{resultText(d.res)[0].toUpperCase() + resultText(d.res).slice(1)} z botem {levelLabel(game.level)} <span className="text-sm font-normal text-zinc-400">({d.why})</span></div>
+      <p className="mt-1 text-zinc-300">{rec?.accUser != null && rec.accBot != null ? <>Dokładność: Ty <b>{rec.accUser.toFixed(0)}%</b>, bot <b>{rec.accBot.toFixed(0)}%</b></> : 'Liczę dokładność…'}</p>
+      {rec && !counts(rec) && <p className="mt-1 text-xs text-yellow-300">Ta partia nie liczy się do wyniku{rec.hints ? ' (podpowiedzi)' : rec.undo ? ' (cofnięty ruch)' : ''}.</p>}
+      <div className="mt-2 flex flex-wrap gap-1.5"><Btn active onClick={onAgain}>Jeszcze raz</Btn><Btn onClick={onSwap}>Rewanż drugim kolorem</Btn></div>
+    </div>
+  );
+}
+
+function ResultsCard({ records, onCopy }: { records: GameRecord[]; onCopy: () => void }) {
+  const ok = records.filter(counts);
+  const est = estimateRating(records);
+  const levels = [...new Set(ok.map((g) => g.level as number))].sort((a, b) => a - b);
+  return (
+    <Card title="Twoje wyniki z botami" className="w-full max-w-[720px]" right={<button className="text-xs normal-case text-zinc-400 hover:text-white" onClick={onCopy}>⧉ kopiuj wyniki</button>}>
+      {!ok.length ? <p className="text-sm text-zinc-500">Nie ma jeszcze partii bez podpowiedzi i cofania.</p> : (
+        <>
+          <div className="flex flex-col gap-1 text-sm">
+            {levels.map((l) => {
+              const g = ok.filter((x) => x.level === l);
+              const n = (v: Result) => g.filter((x) => x.res === v).length;
+              return (
+                <div key={l} className="flex items-center gap-3">
+                  <b className="w-12 text-white">{l}</b>
+                  <span className="text-lime-400">{n(1)} wygr.</span><span className="text-zinc-400">{n(0.5)} rem.</span><span className="text-red-400">{n(0)} przegr.</span>
+                  <span className="ml-auto text-zinc-400">{Math.round((100 * g.reduce((t, x) => t + x.res, 0)) / g.length)}% punktów</span>
+                </div>
+              );
+            })}
+          </div>
+          <p className="mt-2 text-xs text-zinc-400">{ok.length >= 5 ? <>Szacowany poziom na tle tych botów: <b className="text-white">ok. {est}</b> (przybliżenie z {ok.length} partii)</> : `Szacowany poziom pokażę po 5 partiach bez pomocy (masz ${ok.length}).`}</p>
+        </>
+      )}
+    </Card>
   );
 }
 

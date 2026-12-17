@@ -354,7 +354,7 @@ function FullView({ fen, live, threat, onPlayLine }: Props) {
   );
 }
 
-function accuracyOf(drops: number[]) {
+export function accuracyOf(drops: number[]) {
   if (!drops.length) return null;
   const acc = drops.map((d) => Math.max(0, Math.min(100, 103.1668 * Math.exp(-0.04354 * d) - 3.1669)));
   return acc.reduce((a, b) => a + b, 0) / acc.length;

@@ -71,7 +71,11 @@ Wynik (ludzie / bot):
 | 2700 | 3.9% / 1.2% | 37 / 16 | 94% / 98% | 99% |
 | 2800 | 3.5% / 1.4% | 35 / 15 | 94% / 98% | 100% |
 
-Ograniczenia: siłę względem ludzi sprawdziły na razie tylko 4 partie jednego gracza (przed ostatnim wzmocnieniem),
+**Gra z botem** ukrywa do końca partii wszystkie oceny, oznaczenia błędów i najlepsze ruchy. Wyniki zapisują się w przeglądarce
+(`src/lib/games.ts`); do szacowanego poziomu liczą się tylko partie bez podpowiedzi i cofania.
+
+Ograniczenia: siły względem ludzi jeszcze nie sprawdzono. 10 wygranych jednego gracza z botem 800 (w tym 4, po których wzmocniono boty)
+padło, gdy ekran w trakcie gry pokazywał błędy bota i najlepsze ruchy, więc niewiele z nich wynika,
 a różnice między botami są mniejsze, niż wynika ze wzoru Elo.
 
 **Heurystyki (reguły, nie silnik):** nazwy motywów taktycznych, cechy pozycyjne, plan strategiczny, słowne uzasadnienia
